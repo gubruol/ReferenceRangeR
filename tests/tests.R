@@ -179,7 +179,7 @@ tier("environment", {
   for (fn in c("compute_reference_interval", "compute_sex_difference",
                "compute_age_drift", "prepare_data", "subset_data", "read_table_file",
                "read_pasted_text", "guess_columns", "normalise_sex", "export_ri_pdf",
-               "make_demo_data"))
+               "make_demo_data", "box_cox", "qq_transform", "qq_data", "qq_plot"))
     ok(paste(fn, "defined inside CORE"), is.function(E[[fn]]))
   body_txt <- paste(deparse(E$CORE), collapse = "\n")
   for (bad in c("input$", "output$", "session$"))
@@ -485,6 +485,125 @@ tier("guards", {
 })
 
 
+tier("qq", {
+  eq("box-cox lambda 1 is a shift by one", E$box_cox(c(2, 5), 1), c(1, 4))
+  eq("box-cox lambda 0 is log", E$box_cox(exp(2), 0), 2, tol = 1e-12)
+  eq("box-cox shift is subtracted", E$box_cox(5, 1, shift = 2), 2)
+  eq("QQ values: lambda 1 leaves results unchanged", E$qq_transform(c(2, 5), 1), c(2, 5))
+  eq("QQ values: lambda 0 is the natural log", E$qq_transform(exp(2), 0), 2, tol = 1e-12)
+  eq("QQ values: other lambdas use box-cox", E$qq_transform(9, 0.5), 4)
+  eq("QQ values: a shift keeps box-cox even at lambda 1", E$qq_transform(5, 1, shift = 2), 2)
+
+  set.seed(5)
+  x <- rnorm(5000, 100, 10)
+  q <- E$qq_data(x, 1, limits = c(80, 120))
+  ok("normal data: quartile line slope is the sd", abs(q$slope - 10) < 0.6)
+  ok("normal data: quartile line intercept is the mean", abs(q$intercept - 100) < 0.6)
+  eq("lambda 1 plots the results themselves", q$points$y, q$points$result)
+  eq("every result counted", q$n, 5000L)
+  ok("points thinned", nrow(q$points) >= 2000L && nrow(q$points) <= 2200L)
+  eq("both extremes kept", range(q$points$result), range(x))
+  ok("points ascend", !is.unsorted(q$points$z) && !is.unsorted(q$points$result))
+  eq("limits carried", q$limits, c(80, 120))
+  ok("window inside the data", q$window[1] >= min(x) && q$window[2] <= max(x))
+  eq("small samples keep every point", nrow(E$qq_data(x[1:50], 1)$points), 50L)
+
+  y <- rlnorm(3000, log(5), 0.5)
+  ql <- E$qq_data(y, 0)
+  ok("lognormal data are straight on the log scale", abs(ql$slope - 0.5) < 0.05)
+  eq("lambda 0 plots the log of the results", ql$points$y, log(ql$points$result))
+  ok("window is on the plotted scale",
+     ql$window[1] >= min(log(y)) && ql$window[2] <= max(log(y)))
+
+  low <- sum(x <= 90)
+  qc <- E$qq_data(x[x > 90], 1, n_censored = low)
+  eq("censored results counted", qc$n, 5000L)
+  eq("censored results reported", qc$n_censored, low)
+  eq("censored results take the lowest ranks", qc$points$z[1], qnorm(ppoints(5000))[low + 1])
+  ok("censoring leaves the quartile line in place", abs(qc$slope - 10) < 0.6)
+
+  qs <- E$qq_data(c(0.5, 1, x), 1, shift = 1)
+  eq("results at or below the shift are not drawn", qs$n_off, 2L)
+  ok("drawn results lie above the shift", min(qs$points$result) > 1)
+
+  ok("no QQ data without lambda", is.null(E$qq_data(x, NA)) && is.null(E$qq_data(x, NULL)))
+  ok("no QQ data for two points", is.null(E$qq_data(c(1, 2), 1)))
+
+  for (case in list(list("linear", q), list("log", ql), list("censored", qc),
+                    list("shifted", qs), list("box-cox", E$qq_data(x, 0.5)))) {
+    p <- E$qq_plot(case[[2]])
+    ok(paste(case[[1]], "QQ-plot is a ggplot"), inherits(p, "ggplot"))
+    ok(paste(case[[1]], "QQ-plot draws"),
+       inherits(tryCatch(ggplot2::ggplotGrob(p), error = function(e) NULL), "gtable"))
+  }
+  p <- E$qq_plot(q)
+  ok("QQ-plot has no subtitle or caption", is.null(p$labels$subtitle) && is.null(p$labels$caption))
+  eq("QQ-plot x axis title", p$labels$x, "Theoretical quantile")
+  eq("y axis names untransformed results", p$labels$y, "result")
+  y_title <- function(qq) paste(deparse(E$qq_plot(qq)$labels$y), collapse = "")
+  eq("y axis names log values with their lambda", y_title(ql),
+     '"transformed result" ~ (lambda == "0.00")')
+  eq("y axis names box-cox values with their lambda", y_title(E$qq_data(x, 0.5)),
+     '"transformed result" ~ (lambda == "0.50")')
+  ok("y axis leaves the shift out", !grepl("shift", y_title(qs)))
+  eq("title is centred", p$theme$plot.title$hjust, 0.5)
+  layers <- function(p, geom) Filter(function(l) inherits(l$geom, geom), p$layers)
+  cross <- qnorm(c(0.025, 0.975))
+  rect <- layers(p, "GeomRect")
+  ok("interval rectangle filled with the page colour",
+     length(rect) == 1L && identical(rect[[1]]$aes_params$fill, "#ced7e0"))
+  eq("rectangle spans -1.96 to 1.96 and the limits",
+     unlist(rect[[1]]$data[c("xmin", "xmax", "ymin", "ymax")], use.names = FALSE),
+     c(cross, 80, 120), tol = 1e-9)
+  hl <- layers(p, "GeomHline")[[1]]
+  ok("limit lines dotted dark grey",
+     identical(hl$aes_params$colour, "#495057") && identical(hl$aes_params$linetype, "dotted"))
+  eq("vertical lines at -1.96 and 1.96", layers(p, "GeomVline")[[1]]$data$xintercept, cross,
+     tol = 1e-9)
+  seg <- layers(p, "GeomSegment")
+  ok("method's line only inside the rectangle, thin solid white",
+     length(seg) == 1L && !length(layers(p, "GeomAbline")) &&
+       identical(seg[[1]]$aes_params$colour, "white") &&
+       is.null(seg[[1]]$aes_params$linetype) &&
+       identical(seg[[1]]$aes_params$linewidth, 0.6))
+  eq("method's line runs from corner to corner",
+     unlist(seg[[1]]$data[c("x", "xend", "y", "yend")], use.names = FALSE),
+     c(cross, 80, 120), tol = 1e-9)
+  seg_log <- layers(E$qq_plot(E$qq_data(y, 0, limits = c(2.5, 10))), "GeomSegment")[[1]]$data
+  eq("on the log scale the line reaches the logged limits",
+     unlist(seg_log[c("x", "xend", "y", "yend")], use.names = FALSE),
+     c(cross, log(c(2.5, 10))), tol = 1e-9)
+  set.seed(3)
+  heavy <- E$qq_data(100 + rcauchy(5000), 1, limits = c(98, 102))
+  xr <- ggplot2::ggplot_build(E$qq_plot(heavy))$layout$panel_params[[1]]$x.range
+  ok("x axis reaches -1.96 and 1.96 when the points in view do not",
+     xr[1] < cross[1] && xr[2] > cross[2])
+  geoms <- vapply(p$layers, function(l) class(l$geom)[1], character(1))
+  ok("white reference line drawn behind the points",
+     match("GeomSegment", geoms) < match("GeomPoint", geoms))
+  eq("full reference line when there are no limits",
+     length(layers(E$qq_plot(E$qq_data(x, 1)), "GeomAbline")), 1L)
+  ok("QQ-plot has no text labels",
+     !any(vapply(p$layers, function(l) inherits(l$geom, "GeomText"), logical(1))))
+  ok("QQ-plot notes hidden <LOQ results",
+     grepl("<LOQ", E$qq_plot(qc)$labels$caption, fixed = TRUE))
+
+  pages <- function(f) length(grepRaw("/Type /Page /", readBin(f, "raw", file.size(f)),
+                                      fixed = TRUE, all = TRUE))
+  result <- list(ok = TRUE, method = "reflimr", n = 5000L, limits = c(80.2, 119.8),
+                 ci = NULL, lambda = 1, note = "", plot = NULL, qq = q)
+  plain <- tempfile(fileext = ".pdf"); with_qq <- tempfile(fileext = ".pdf")
+  no_data <- tempfile(fileext = ".pdf")
+  E$export_ri_pdf(plain, result)
+  E$export_ri_pdf(with_qq, result, qq = TRUE)
+  E$export_ri_pdf(no_data, modifyList(result, list(qq = NULL)), qq = TRUE)
+  eq("pdf has one page without the QQ-plot", pages(plain), 1L)
+  eq("pdf adds a QQ page in advanced mode", pages(with_qq), 2L)
+  eq("pdf stays one page without QQ data", pages(no_data), 1L)
+  unlink(c(plain, with_qq, no_data))
+})
+
+
 tier("app", suppressPackageStartupMessages({
   testServer(ROOT, {
     session$setInputs(file = upload("demo.csv"))
@@ -673,6 +792,9 @@ abc;37;M
          r$value$limits[1] < r$value$limits[2])
     eq("task settings sex", r$settings$sex, "A")
     eq("task settings source", r$settings$source, "demo.csv")
+    ok("task result carries QQ data", !is.null(r$value$qq))
+    ok("QQ card may show", isTRUE(has_qq()))
+    eq("QQ data uses the reflimR scale", r$value$qq$lambda, r$value$lambda)
   })
 }))
 
@@ -751,6 +873,10 @@ tier("methods", {
     note(1L)
     ok(paste(id, "limits finite and ordered"),
        all(is.finite(res$limits)) && res$limits[1] < res$limits[2])
+    ok(paste(id, "QQ data on the method's scale"),
+       is.list(res$qq) && isTRUE(is.finite(res$qq$lambda)) && nrow(res$qq$points) > 0L &&
+         identical(res$qq$n, res$n) && identical(res$qq$limits, res$limits) &&
+         identical(res$qq$lambda, res$lambda))
     record(id, method, res$n, res$limits[1], res$limits[2])
   }
 })

@@ -224,6 +224,101 @@ CORE <- quote({
                    axis.title = ggplot2::element_text(colour = "#495057"),
                    plot.margin = ggplot2::margin(8, 8, 8, 8))
   
+  # The QQ-plot uses the scale on which a method models its non-pathological
+  # results: Box-Cox with the estimated lambda, after subtracting refineR's
+  # shift (modified Box-Cox). Where the model fits, those results line up
+  # straight, and pathological results bend away in the tails.
+  box_cox <- function(x, lambda, shift = 0) {
+    x <- x - shift
+    if (abs(lambda) < 1e-8) log(x) else (x^lambda - 1) / lambda
+  }
+
+  # The values the QQ-plot shows. A lambda of 1 leaves the results as they are:
+  # there Box-Cox only shifts them by one, and for reflimR it stands for
+  # results it did not transform.
+  qq_transform <- function(x, lambda, shift = 0)
+    if (shift == 0 && abs(lambda - 1) < 1e-8) x else box_cox(x, lambda, shift)
+
+  # Plotting positions count every result, but results the scale cannot place
+  # (TMC's "<LOQ" values, values at or below the shift) only occupy the lowest
+  # ranks. At most max_points ranks are kept, plus every rank in both tails.
+  qq_data <- function(values, lambda, shift = 0, n_censored = 0L,
+                      limits = c(NA_real_, NA_real_), max_points = 2000L, tail_points = 100L) {
+    if (!isTRUE(is.finite(lambda)) || !isTRUE(is.finite(shift))) return(NULL)
+    values <- sort(values[is.finite(values)])
+    x <- values[values > shift]
+    n <- length(x); n_off <- length(values) - n
+    n_below <- n_censored + n_off; total <- n + n_below
+    if (n < 3L) return(NULL)
+    y <- qq_transform(x, lambda, shift)
+    z <- stats::qnorm(stats::ppoints(total)[n_below + seq_len(n)])
+    keep <- sort(unique(c(seq_len(min(n, tail_points)),
+                          round(seq(1, n, length.out = min(n, max_points))),
+                          seq.int(max(1L, n - tail_points + 1L), n))))
+    below <- n_below / total
+    probs <- ifelse(c(0.25, 0.75) > below, c(0.25, 0.75), below + (1 - below) * c(0.25, 0.75))
+    yq <- stats::quantile(y, (probs - below) / (1 - below), names = FALSE)
+    zq <- stats::qnorm(probs)
+    slope <- (yq[2] - yq[1]) / (zq[2] - zq[1])
+    q <- stats::quantile(y, c(0.1, 0.9), names = FALSE)
+    window <- c(max(y[1], q[1] - (q[2] - q[1]) / 1.3), min(y[n], q[2] + (q[2] - q[1]) / 1.3))
+    list(points = data.frame(z = z[keep], result = x[keep], y = y[keep]),
+         lambda = lambda, shift = shift, n = total,
+         n_censored = n_censored, n_off = n_off,
+         intercept = yq[1] - slope * zq[1], slope = slope,
+         window = window, limits = limits)
+  }
+
+  # Everything is drawn in transformed values, the axis included.
+  qq_plot <- function(qq, base_size = 14, title = "QQ-plot") {
+    muted <- "#5A6672"
+    # A caption only when results take up ranks without being drawn.
+    hidden <- c(if (qq$n_censored > 0) sprintf("%s results <LOQ ranked lowest, not shown",
+                                               format(qq$n_censored, big.mark = ",")),
+                if (qq$n_off > 0) sprintf("%s results at or below the shift ranked lowest, not shown",
+                                          format(qq$n_off, big.mark = ",")))
+    limits <- qq_transform(qq$limits[is.finite(qq$limits) & qq$limits > qq$shift],
+                           qq$lambda, qq$shift)
+    y_title <- if (qq$shift == 0 && abs(qq$lambda - 1) < 1e-8) "result"
+      else bquote("transformed result" ~ (lambda == .(sprintf("%.2f", qq$lambda))))
+    ink <- "#495057"
+    # The method's estimate: on this scale its non-pathological results follow
+    # a normal distribution, a straight line that reaches the lower limit at
+    # -1.96 and the upper limit at 1.96. Dotted lines mark the limits and these
+    # quantiles; the rectangle between them is filled, and only inside it,
+    # behind the points, is that line drawn, from corner to corner. Pathological
+    # results take up ranks too, so the points run steeper than the line.
+    cross <- if (length(limits) == 2L && limits[2] > limits[1]) stats::qnorm(c(0.025, 0.975))
+    p <- ggplot2::ggplot(qq$points, ggplot2::aes(.data$z, .data$y))
+    if (length(cross)) p <- p +
+      ggplot2::annotate("rect", xmin = cross[1], xmax = cross[2], ymin = limits[1],
+                        ymax = limits[2], fill = "#ced7e0") +
+      ggplot2::annotate("segment", x = cross[1], xend = cross[2], y = limits[1], yend = limits[2],
+                        colour = "white", linewidth = 0.6)
+    if (length(limits)) p <- p +
+      ggplot2::geom_hline(yintercept = limits, colour = ink, linetype = "dotted", linewidth = 0.5)
+    if (length(cross)) p <- p +
+      ggplot2::geom_vline(xintercept = cross, colour = ink, linetype = "dotted", linewidth = 0.5)
+    p <- p + ggplot2::geom_point(colour = "#40668d", alpha = 0.55, size = 1.3 * base_size / 14,
+                                 shape = 16)
+    if (!length(cross)) p <- p +
+      ggplot2::geom_abline(intercept = qq$intercept, slope = qq$slope, colour = muted, linewidth = 0.6)
+    # Like the histograms, show the central range; the extreme tails run off
+    # the top and bottom, so the x axis only spans the points left in view,
+    # and the interval's quantiles.
+    ylim <- range(c(qq$window, limits))
+    seen <- qq$points$y >= ylim[1] & qq$points$y <= ylim[2]
+    xlim <- c(qq$points$z[seen], cross)
+    p + ggplot2::coord_cartesian(xlim = if (length(xlim)) range(xlim), ylim = ylim) +
+      ggplot2::labs(title = title, caption = if (length(hidden)) paste(hidden, collapse = "; "),
+                    x = "Theoretical quantile", y = y_title) +
+      rrr_plot_theme(base_size) +
+      ggplot2::theme(plot.title = ggplot2::element_text(face = "bold", colour = "#40444c",
+                                                        size = ggplot2::rel(1.1), hjust = 0.5),
+                     plot.caption = ggplot2::element_text(colour = muted, size = ggplot2::rel(0.7)),
+                     plot.title.position = "plot", plot.caption.position = "plot")
+  }
+
   method_script <- function(file, base_path) {
     local <- file.path(base_path, file)
     if (file.exists(local)) return(local)
@@ -280,6 +375,7 @@ CORE <- quote({
       out$limits <- c(ri[1, 2], ri[2, 2]); out$lambda <- fit$Lambda
       if ((opts$nbootstrap %||% 0) > 0) out$ci <- c(ri[1, 3], ri[1, 4], ri[2, 3], ri[2, 4])
       out$plot <- record_plot(plot(fit))
+      qq_scale <- list(lambda = fit$Lambda, shift = fit$Shift %||% 0)
       
     } else if (method == "tmc") {
       res <- with_method_device({
@@ -288,6 +384,7 @@ CORE <- quote({
       })
       out$limits <- unname(c(res$RL1, res$RL2)); out$lambda <- unname(res$lambda)
       out$plot <- res$myplot
+      qq_scale <- list(lambda = out$lambda, shift = 0)
       
     } else if (method == "tml") {
       q90 <- stats::quantile(values, probs = 0.90)
@@ -302,6 +399,7 @@ CORE <- quote({
       })
       out$limits <- unname(c(res$DL25, res$DL975)); out$lambda <- unname(res$lambda)
       out$plot <- res$myplot
+      qq_scale <- list(lambda = out$lambda, shift = 0)
       
     } else if (method == "kosmic") {
       need_package("tidykosmic", "use the kosmic method")
@@ -315,6 +413,8 @@ CORE <- quote({
       out$decimals <- decimals
       out$note <- sprintf("Resolution used: %d decimal place%s (from data)",
                           decimals, if (decimals == 1L) "" else "s")
+      out$lambda <- unname(fit$estimates[["lambda"]])
+      qq_scale <- list(lambda = out$lambda, shift = 0)
       
     } else if (method == "reflimr") {
       caught <- new.env(parent = emptyenv())
@@ -322,8 +422,13 @@ CORE <- quote({
       out$limits <- unname(c(caught$fit$limits[1], caught$fit$limits[2]))
       out$lambda <- 1 - as.numeric(isTRUE(caught$fit$lognormal))
       out$lambda_note <- "(binary result)"
+      qq_scale <- list(lambda = out$lambda, shift = 0)
       
     } else stop("Unknown method: ", method, call. = FALSE)
+    out$qq <- tryCatch(qq_data(values, qq_scale$lambda, qq_scale$shift,
+                               n_censored = if (method == "tmc") sum(startsWith(chr, "<")) else 0L,
+                               limits = out$limits),
+                       error = function(e) NULL)
     out
   }
   
@@ -486,7 +591,7 @@ CORE <- quote({
   }
   
   export_ri_pdf <- function(path, result, settings = list(), source_label = NULL,
-                            generated = Sys.time()) {
+                            generated = Sys.time(), qq = FALSE) {
     navy <- "#00406b"; grey <- "#5A6672"; line <- "#D6DBE1"
     dash <- function(x) if (is.null(x) || !nzchar(as.character(x))) "-" else as.character(x)
     W <- 8.27; H <- 11.69; L <- 0.055; R <- 0.945; COL2 <- 0.52; VAL <- 0.125
@@ -521,9 +626,28 @@ CORE <- quote({
       down(.026)
     }
     
-    put("ReferenceRangeR", cex = 1.3, font = 2, col = navy)
-    put(format(generated, "%d %B %Y"), x = R, cex = .8, col = grey, adj = 1)
-    down(.018); rule()
+    header <- function() {
+      y <<- 0.965
+      put("ReferenceRangeR", cex = 1.3, font = 2, col = navy)
+      put(format(generated, "%d %B %Y"), x = R, cex = .8, col = grey, adj = 1)
+      down(.018); rule()
+    }
+    footer <- function() {
+      y <<- 0.128
+      rule()
+      for (ln in wrap_text(paste(
+        "For research purpose only. This application does not constitute a",
+        "(in-vitro diagnostic) medical device."), R - L, .62)) {
+        put(ln, cex = .62, col = grey); down(.021)
+      }
+      down(.004)
+      for (ln in wrap_text(paste0("Source code : ", RRR_GITHUB,
+                                  " - Disclaimer: ", RRR_DISCLAIMER), R - L, .62)) {
+        put(ln, cex = .62, col = grey); down(.021)
+      }
+    }
+    
+    header()
     
     section("Estimated reference interval"); down(.004)
     put(sprintf("%s  –  %s", format_report_limit(result$limits[1]),
@@ -580,18 +704,7 @@ CORE <- quote({
     }
     y_right_end <- y
     
-    y <- 0.128
-    rule()
-    for (ln in wrap_text(paste(
-      "For research purpose only. This application does not constitute a",
-      "(in-vitro diagnostic) medical device."), R - L, .62)) {
-      put(ln, cex = .62, col = grey); down(.021)
-    }
-    down(.004)
-    for (ln in wrap_text(paste0("Source code : ", RRR_GITHUB,
-                                " - Disclaimer: ", RRR_DISCLAIMER), R - L, .62)) {
-      put(ln, cex = .62, col = grey); down(.021)
-    }
+    footer()
     
     PLOT <- c(x0 = L - 0.012, x1 = R + 0.032, y0 = 0.148,
               y1 = min(y_left_end, y_right_end) - 0.020)
@@ -603,6 +716,36 @@ CORE <- quote({
       graphics::par(mfrow = c(1, 1), mar = c(5, 4, 4, 2) + 0.1, oma = c(0, 0, 0, 0))
       drawn <- tryCatch({ grDevices::replayPlot(result$plot); TRUE }, error = function(e) FALSE)
       if (drawn && is.function(overlay)) try(overlay(), silent = TRUE)
+    }
+
+    # Exports made in advanced mode carry the QQ-plot on a second page.
+    if (isTRUE(qq) && !is.null(result$qq)) {
+      graphics::par(mfrow = c(1, 1), oma = c(0, 0, 0, 0), mar = c(0, 0, 0, 0))
+      graphics::plot.new()
+      graphics::plot.window(xlim = c(0, 1), ylim = c(0, 1), xaxs = "i", yaxs = "i")
+      header()
+      section("QQ-plot")
+      for (ln in wrap_text(paste(
+        "Normal QQ-plot of the results used, on the scale the method assumes for the",
+        "non-pathological results. On that scale the method's estimate is a normal distribution,",
+        "drawn as the white line: it reaches the lower reference limit at the theoretical",
+        "quantile -1.96 and the upper limit at 1.96 (dotted lines; the rectangle between them",
+        "is shaded). Pathological results take up part of the ranks, so the points run steeper",
+        "than the line and cross the limits inside -1.96 and 1.96, at the quantile that matches",
+        "the share of all results beyond each limit. Points bending away in the tails indicate",
+        "pathological results."),
+        R - L, .72)) {
+        put(ln, cex = .72, col = grey); down(.019)
+      }
+      top <- y - 0.012
+      footer()
+      drawn <- tryCatch({
+        grid::pushViewport(grid::viewport(x = L, y = 0.148, width = R - L, height = top - 0.148,
+                                          just = c("left", "bottom")))
+        grid::grid.draw(ggplot2::ggplotGrob(qq_plot(result$qq, base_size = 11, title = NULL)))
+        TRUE
+      }, error = function(e) FALSE, finally = try(grid::upViewport(0), silent = TRUE))
+      if (!drawn) { y <- top - 0.02; put("The QQ-plot could not be drawn.", col = grey) }
     }
     invisible(path)
   }
@@ -823,6 +966,19 @@ rrr_head <- tagList(
                   margin-top: 0 !important; margin-bottom: 0 !important; }
     .bslib-card[data-full-screen=\"true\"] .rrr-canvas { height: 100% !important; }
     
+    /* Size the plot from its card, not the other way round: otherwise the last
+       rendered image holds the card, and the whole row, at its old height once
+       the card next to it shrinks again (e.g. the QQ-plot hidden again). */
+    .card:not(.rrr-tile) > .card-body.rrr-canvas { flex: 1 1 0 !important; min-height: 0 !important;
+                                                   overflow: hidden !important; }
+    /* advanced mode: the QQ-plot at the foot of the Details card */
+    .rrr-qq-canvas { width: 63%; aspect-ratio: 4 / 3; margin: 0 auto; }
+    /* Details table: the labels take the width of the longest one, so
+       'Estimated reference interval' stays on one line; values follow. */
+    #ri_summary .report-list { display: grid; grid-template-columns: max-content 1fr;
+                               column-gap: 1.25rem; row-gap: .5rem; margin: 0; }
+    #ri_summary .report-list > dt, #ri_summary .report-list > dd { width: auto; padding: 0; margin: 0; }
+    
     .card-header .nav-underline .nav-link[data-value=Upload].active { color: var(--rrr-header); border-bottom-color: var(--rrr-header);}
     .card-header .nav-underline .nav-link[data-value=Upload]:hover { color: var(--rrr-header); border-bottom-color: var(--rrr-header);}
     .card-header .nav-underline .nav-link[data-value=Upload]:focus { color: var(--rrr-header); border-bottom-color: var(--rrr-header);}
@@ -1042,7 +1198,10 @@ ui <- page_navbar(
               uiOutput("ri_boxes"),
               layout_columns(col_widths = c(7, 5),
                              card(full_screen = TRUE, min_height = "380px", plot_canvas("ri_plot")),
-                             card(card_header("Details"), min_height = "380px", uiOutput("ri_summary"))))),
+                             card(card_header("Details"), min_height = "380px", uiOutput("ri_summary"),
+                                  conditionalPanel("input.advanced && output.has_qq",
+                                                   div(class = "rrr-qq-canvas",
+                                                       plotOutput("ri_qq_plot", height = "100%"))))))),
   
   nav_spacer(),
   nav_item(div(class = "rrr-umo", UMO_SVG)),
@@ -1437,7 +1596,8 @@ output$column_ui <- renderUI({
     contentType = "application/pdf",
     content = function(file) {
       r <- isolate(ri_res())
-      export_ri_pdf(file, r$value, r$settings, r$settings$source)
+      export_ri_pdf(file, r$value, r$settings, r$settings$source,
+                    qq = isTRUE(isolate(input$advanced)))
     })
   
   output$ri_boxes <- renderUI({
@@ -1462,22 +1622,41 @@ output$column_ui <- renderUI({
       plot_comparison_limits(v$limits[1], v$limits[2], cmp[1], cmp[2])
   })
   
+  # The QQ-plot is an advanced-mode extra at the foot of the Details card. It
+  # only appears once a result carries QQ data, so it never shows a placeholder.
+  has_qq <- reactive(!is.null(ri_res()$value$qq))
+  output$has_qq <- has_qq
+  outputOptions(output, "has_qq", suspendWhenHidden = FALSE)
+
+  output$ri_qq_plot <- renderPlot({
+    qq <- ri_res()$value$qq
+    validate(need(!is.null(qq), "No QQ-plot is available for this result."))
+    # The text shrinks with the plot, so a narrow Details card keeps room for
+    # the axis titles.
+    width <- session$clientData$output_ri_qq_plot_width %||% 350
+    qq_plot(qq, base_size = max(8, min(14, width / 25)))
+  })
+  
   output$ri_summary <- renderUI({
     r <- ri_res()
     early <- result_or(r, NULL)
     if (!is.null(early) || is.null(r)) return(early)
     v <- r$value; s <- r$settings
-    rows <- list(c("n", big(v$n)),
-                 c("Sex", switch(s$sex, A = "no selection", M = "male", F = "female", D = "non-binary")),
-                 c("Age", if (age_limits_valid(s$age_from, s$age_to))
-                   sprintf("%s to %s", s$age_from, s$age_to) else "no selection"))
+    # The interval and its lambda lead the table, the selection follows.
+    rows <- list(c("Estimated reference interval",
+                   sprintf("%s - %s", format_limit(v$limits[1]), format_limit(v$limits[2]))))
+    if (isTRUE(is.finite(v$lambda)))
+      rows <- c(rows, list(c("Estimated λ", paste0(sprintf("%.2f", v$lambda),
+        if (nzchar(v$lambda_note %||% "")) paste0(" ", v$lambda_note)))))
+    rows <- c(rows, list(c("n", big(v$n)),
+                         c("Sex", switch(s$sex, A = "no selection", M = "male", F = "female",
+                                         D = "non-binary")),
+                         c("Age", if (age_limits_valid(s$age_from, s$age_to))
+                           sprintf("%s to %s", s$age_from, s$age_to) else "no selection")))
     if (isTRUE(s$trimester %in% 1:3))
       rows <- c(rows, list(c("Trimester", paste0(s$trimester, "."))))
     rows <- c(rows, list(c("Method", RI_METHODS[[v$method]])))
-    tagList(html_dl(rows), hr(class = "my-2"),
-            p(class = "mb-1 standard-text-dark-bold",
-              sprintf("Estimated reference interval: %s - %s",
-                      format_limit(v$limits[1]), format_limit(v$limits[2]))),
+    tagList(html_dl(rows),
             if (!is.null(v$ci)) p(class = "small mb-1",
                                   sprintf("95%% confidence intervals: lower %s - %s, upper %s - %s",
                                           format_limit(v$ci[1]), format_limit(v$ci[2]),
@@ -1485,9 +1664,6 @@ output$column_ui <- renderUI({
             if (!is.null(s$comparison)) p(class = "standard-text-light mb-1",
                                           sprintf("Comparison limits: %s - %s",
                                                   format_limit(s$comparison[1]), format_limit(s$comparison[2]))),
-            if (isTRUE(is.finite(v$lambda))) p(class = "standard-text-light mb-0",
-                                               paste0(sprintf("Estimated \u03bb: %.2f", v$lambda),
-                                                      if (nzchar(v$lambda_note %||% "")) paste0(" ", v$lambda_note))),
             if (nzchar(v$note)) p(class = "standard-text-light mb-0", v$note))
   })
   

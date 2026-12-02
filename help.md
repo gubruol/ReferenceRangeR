@@ -217,6 +217,39 @@ the plot, and each estimated limit is reported as lying within or outside the
 permissible uncertainty of its counterpart. The comparison is available for the
 refineR, TMC, TML and reflimR methods.
 
+### 5.5 QQ-plot
+
+In advanced mode, a normal QQ-plot of the analysed results appears at the foot of
+the Details panel once an interval has been estimated. The results are plotted on
+the scale on which the chosen method models the non-pathological fraction: the
+Box-Cox transformation with the estimated λ, after subtracting the shift where
+refineR uses the modified Box-Cox transformation, and for reflimR a linear or a
+logarithmic scale, depending on its check for lognormality. The result axis shows
+the transformed values, with the λ used in its title: the natural logarithm where
+λ is 0, (x^λ − 1)/λ for other values of λ, and the results themselves where λ
+is 1.
+
+On this scale the method describes the non-pathological results by a normal
+distribution, which a QQ-plot shows as a straight line: the white line inside the
+shaded rectangle. It reaches the lower reference limit at the theoretical
+quantile −1.96 and the upper limit at 1.96; dotted horizontal lines mark the
+limits and dotted vertical lines these quantiles. Without pathological results,
+the points would follow the line into the corners of the rectangle. Pathological
+results take up part of the ranks, however, so the non-pathological results
+spread over a narrower range of theoretical quantiles: the central points run
+steeper than the line and cross the limits inside −1.96 and 1.96. The quantile at
+which they cross a limit matches the share of all results beyond it; −1.64, for
+instance, corresponds to 5 %. Points bending away in the tails indicate
+pathological results, and curvature in the central part suggests that the scale
+does not fit.
+
+As in the method plots, the view is limited to the central range of the data, so
+extreme results run off the plot. Results that cannot be placed on the scale
+(values below the limit of quantification for TMC, values at or below the shift
+of the modified Box-Cox transformation) take the lowest ranks but are not drawn;
+the caption states their number. Where a limit cannot be placed on the scale, a
+reference line through the quartiles of the results is drawn instead.
+
 ---
 
 ## 6. Reporting
@@ -225,7 +258,8 @@ refineR, TMC, TML and reflimR methods.
 the confidence intervals where these were computed, the transformation parameter,
 the data source, the selection applied, the method with its settings and its
 literature reference, the comparison with established limits where one was
-requested, and the diagnostic plot. The file is named after the method and the
+requested, and the diagnostic plot. An export made in advanced mode adds a second
+page with the QQ-plot (Section 5.5). The file is named after the method and the
 date of export.
 
 ---
