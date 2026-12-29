@@ -19,10 +19,10 @@ Open a terminal or command prompt and run:
 ```
 docker run -d -p 80:3838 --name referenceranger gubruol/referenceranger:latest
 ```
-This will download the latest Docker image und map the container to local port 80.
+This will download the latest Docker image and map the container to local port 80.
 
 ### Access the App
-Open you Browser an access the tool at http://localhost
+Open your browser and access the tool at http://localhost
 
 #### Licence
 The MIT License in this repository does not apply to the UMO logo (umo.svg)
