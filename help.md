@@ -52,11 +52,13 @@ the Input Data tab advance the workflow without using the navigation bar.
 Three input paths are available on the Input Data tab.
 
 - **Upload** — files in CSV, TSV, TXT, XLSX or XLS format. The field separator
-  and the decimal sign are detected automatically. The upload limit is 200 MB.
+  and the decimal sign are detected automatically. A row with more columns than
+  the header line is reported instead of being read incorrectly; a frequent cause
+  is a decimal comma in a comma-separated file. The upload limit is 200 MB.
 - **Paste Data from Clipboard** — a header line followed by at least one data row,
-  as copied from a spreadsheet or a query result. Tab, semicolon, comma and
-  whitespace are recognised as separators; the separator occurring most often in
-  the header line is used.
+  as copied from a spreadsheet or a query result. Tab, semicolon and comma are
+  recognised as separators; the one occurring most often in the header line is
+  used, or whitespace if there is none. A single column needs no separator.
 - **Demo** — 50,000 simulated results with an age-dependent median and a
   pathological fraction of approximately 10 %, provided so that the application
   can be evaluated without transferring real data.
@@ -78,7 +80,12 @@ an assignment based on the column names, including the German equivalents
 
 Result values are interpreted as follows.
 
-- A comma is accepted as the decimal separator.
+- German (`1.234,5`) and English (`1,234.5`) notation are both accepted, also
+  within one column. A value such as `1,234` can mean 1.234 or 1234. It is read
+  with the decimal sign shown by the other values, or in the way that fits their
+  size. The latter is stated below the column selection and should be checked. If
+  both readings remain possible, the value is left out until a decimal sign is
+  chosen there.
 - A value prefixed with `<` is treated as being below the limit of quantification.
   Such values are retained as text and are used only by the TMC method, which
   models left-censored data explicitly. They do not enter the other procedures.
@@ -93,14 +100,13 @@ unrecognised and are otherwise ignored.
 
 The labels `m`, `male`, `M`, `männlich` and `Mann` are mapped to male; `f`, `w`,
 `female`, `F`, `W`, `weiblich` and `Frau` to female; `d`, `D`, `diverse` to
-diverse. Any other non-empty label is unrecognised, and the corresponding results
-are excluded from all sex-stratified analyses.
+diverse.
 
 When unrecognised labels are present, an assignment panel appears below the column
 selection. Each unrecognised label can be assigned to the female or the male
 group; **Reset labels** discards all manual assignments and returns every label to
 the unrecognised pool. Reassignment takes effect immediately and is reflected in
-the counters and the preview.
+the counters and the preview. Upper and lower case make no difference.
 
 ### 3.5 Verification of the import
 
@@ -182,7 +188,7 @@ refused rather than reported with a caveat.
 | refineR | Box-Cox transformed model of the non-pathological fraction | —                                    |
 | TMC     | Chi-square minimization, left-censored values modelled explicitly | uses `<` values        |
 | TML     | Truncated maximum likelihood         | —                                         |
-| kosmic  | estimation from the central, non-pathological part of the distribution | requires non-integer results |
+| kosmic  | estimation from the central, non-pathological part of the distribution | uses at most one decimal place |
 | reflimR | quantile-based estimation with detection of lognormality | —                                        |
 
 Guidance for method selection, in the absence of a general recommendation:
@@ -191,8 +197,9 @@ Guidance for method selection, in the absence of a general recommendation:
 - high proportion of values below the limit of quantification: TMC;
 - strongly skewed distributions: TMC.
 
-kosmic requires that at least one selected result carries a decimal place. Where
-the selection consists exclusively of whole numbers the method declines to run and
+kosmic works with one decimal place, or with whole numbers if no selected result
+carries a decimal place. If there are too few distinct values, or if the most
+frequent result is at or next to the lower end, the method declines to run and
 reports the reason. TMC operates on the character representation of the results
 and therefore counts left-censored values in its sample size; the other methods
 count only results that could be converted to a number.

@@ -17,9 +17,10 @@ CORE <- quote({
   
   `%||%` <- function(x, y) if (is.null(x)) y else x
   
-  MALE_LABELS    <- c("male", "männlich", "Mann", "M", "m")
-  FEMALE_LABELS  <- c("female", "weiblich", "Frau", "F", "f", "W", "w")
-  DIVERSE_LABELS <- c("D", "d", "diverse", "Diverse")
+  # Compared without regard to upper and lower case
+  MALE_LABELS    <- c("m", "male", "mann", "männlich")
+  FEMALE_LABELS  <- c("f", "w", "female", "frau", "weiblich")
+  DIVERSE_LABELS <- c("d", "diverse")
   SEX_LEVELS     <- c("F", "M", "D", "X")
   MIN_N <- 500L; WARN_N_SMALL <- 2000L; WARN_N_LARGE <- 100000L; MIN_GROUP_N <- 100L
   RI_METHODS <- c(refineR = "refineR", tmc = "TMC", tml = "TML",
@@ -43,11 +44,80 @@ CORE <- quote({
   
   as_number <- function(x) suppressWarnings(as.numeric(gsub(",", ".", as.character(x), fixed = TRUE)))
   
-  age_limits_valid <- function(from, to) isTRUE(!is.na(from) && !is.na(to) && to > 0 && to > from)
+  # Either age limit may be empty, which leaves the range open on that side.
+  has_limit <- function(x) isTRUE(is.finite(x))
+  
+  age_limits_valid <- function(from, to)
+    !any(c(from, to) < 0, na.rm = TRUE) && !(has_limit(from) && has_limit(to) && from > to)
+  
+  age_range_label <- function(from, to) {
+    if (has_limit(from) && has_limit(to)) sprintf("%s to %s", from, to)
+    else if (has_limit(from)) sprintf("%s and older", from)
+    else if (has_limit(to)) sprintf("up to %s", to)
+    else "no selection"
+  }
   
   too_few <- function(n, what) list(ok = FALSE, n = n, message = sprintf(
     "The selection contains %s %s. At least %s are needed.",
     format(n, big.mark = ","), what, format(MIN_N, big.mark = ",")))
+  
+  count_fields <- function(lines, sep) {
+    count <- function(quote) {
+      con <- textConnection(lines); on.exit(close(con))
+      utils::count.fields(con, sep = sep, quote = quote, comment.char = "", blank.lines.skip = FALSE)
+    }
+    n <- count("\"")
+    if (anyNA(n)) structure(count(""), quote = "") else structure(n, quote = "\"")   # unclosed quote
+  }
+  
+  # White space may also be part of a name such as "Result value", so it only
+  # separates columns if most of the rows are divided in the same way.
+  space_separated <- function(lines) {
+    n <- count_fields(lines, "")
+    n[1] > 1L && mean(n[-1] == n[1]) >= 0.5
+  }
+  
+  too_many_columns <- function(line = NULL, sep = "") stop(sprintf(
+    "%s has more columns than the header line.%s",
+    if (is.null(line)) "At least one line" else paste("Line", line), if (sep == ",")
+      " If the numbers have decimal commas, the columns must be separated by semicolons or tabs."
+    else ""), call. = FALSE)
+  
+  # fread() only warns when it had to guess or stopped before the end, for example
+  # when it takes decimal commas for column separators. The results would be wrong
+  # or incomplete, so these cases are read again or rejected.
+  read_text_file <- function(path) {
+    problems <- character()
+    read <- function(...) {
+      problems <<- character()
+      withCallingHandlers(
+        data.table::fread(path, data.table = FALSE, showProgress = FALSE,
+                          colClasses = "character", na.strings = c("", "NA"), ...),
+        warning = function(w) {
+          problems <<- c(problems, conditionMessage(w)); invokeRestart("muffleWarning") })
+    }
+    stopped <- function() regmatches(problems, regexec(
+      "Stopped early on line ([0-9]+)\\. Expected ([0-9]+) fields but found ([0-9]+)", problems))
+    early <- function() { s <- Filter(length, stopped()); if (length(s)) as.integer(s[[1]][-1]) }
+    
+    out <- read()
+    at <- early()
+    misnamed <- any(grepl("column names but the data has", problems))
+    if (is.null(at) && !misnamed) return(out)
+    
+    top <- sub("^\xef\xbb\xbf", "", readLines(path, n = 100L, warn = FALSE), useBytes = TRUE)
+    if (!grepl("[\t;,|]", top[1], useBytes = TRUE) && gsub("\"", "", top[1]) %in% names(out))
+      return(read(sep = if (space_separated(top)) " " else "\n"))
+    if (!is.null(at)) {
+      if (at[3] > at[2]) too_many_columns(at[1])
+      out <- read(fill = TRUE)                      # short rows are padded
+      if (!is.null(early()) || ncol(out) > at[2]) too_many_columns()
+    } else {
+      row_names <- names(out)[1] == "V1" && !anyDuplicated(out[[1]])
+      if (!row_names && count_fields(top[2], ",") == ncol(out)) too_many_columns(2L, ",")
+    }
+    out
+  }
   
   read_table_file <- function(path, filename = path) {
     out <- if (tolower(tools::file_ext(filename)) %in% c("xlsx", "xls")) {
@@ -55,26 +125,35 @@ CORE <- quote({
       as.data.frame(readxl::read_excel(path, col_types = "text", guess_max = 100000))
     } else {
       need_package("data.table", "read text files")
-      data.table::fread(path, data.table = FALSE, showProgress = FALSE,
-                        colClasses = "character", na.strings = c("", "NA"))
+      read_text_file(path)
     }
     if (nrow(out) == 0L) stop("The file contains no data rows.", call. = FALSE)
     out
   }
   
   read_pasted_text <- function(txt) {
-    lines <- strsplit(trimws(txt %||% ""), "\r?\n")[[1]]
-    lines <- lines[nzchar(trimws(lines))]
+    lines <- strsplit(txt %||% "", "\r?\n")[[1]]
+    line_no <- which(nzchar(trimws(lines))); lines <- lines[line_no]
     if (length(lines) < 2L) stop("Please paste a header line and at least one data row.", call. = FALSE)
-    seps <- c("\t", ";", ",", " +")
-    n <- vapply(seps, function(s) { m <- gregexpr(s, lines[1])[[1]]
-    if (m[1] == -1L) 0L else length(m) }, integer(1))
-    if (max(n) == 0L) stop("No column separator found in the header line.", call. = FALSE)
-    parts <- strsplit(lines, seps[which.max(n)])
-    width <- max(lengths(parts))
-    m <- do.call(rbind, lapply(parts, function(p) c(p, rep(NA_character_, width - length(p)))))
-    out <- as.data.frame(m[-1, , drop = FALSE], stringsAsFactors = FALSE)
-    nms <- trimws(m[1, ]); bad <- is.na(nms) | !nzchar(nms)
+    
+    seps <- c("\t", ";", ",")
+    in_header <- vapply(seps, function(s) count_fields(lines[1], s)[1], integer(1))
+    sep <- if (max(in_header) > 1L) seps[which.max(in_header)]
+    else if (space_separated(lines)) "" else "\t"
+    
+    n <- count_fields(lines, sep)
+    m <- utils::read.table(text = lines, sep = sep, quote = attr(n, "quote"), header = FALSE,
+                           fill = TRUE, col.names = paste0("V", seq_len(max(n))),
+                           colClasses = "character", na.strings = c("", "NA"),
+                           strip.white = TRUE, comment.char = "", blank.lines.skip = FALSE)
+    extra <- rowSums(!is.na(m[, -seq_len(n[1]), drop = FALSE])) > 0
+    if (any(extra)) too_many_columns(line_no[which(extra)[1]], sep)
+    m <- m[, seq_len(n[1]), drop = FALSE]
+    if (n[1] == 1L && any(grepl(";", m[-1, 1], fixed = TRUE)))
+      too_many_columns(line_no[1L + grep(";", m[-1, 1], fixed = TRUE)[1]])
+    
+    out <- m[-1, , drop = FALSE]; rownames(out) <- NULL
+    nms <- trimws(unlist(m[1, ])); bad <- is.na(nms) | !nzchar(nms)
     nms[bad] <- paste0("V", seq_along(nms))[bad]
     names(out) <- nms
     out
@@ -82,8 +161,10 @@ CORE <- quote({
   
   guess_columns <- function(df) {
     nms <- names(df); low <- tolower(nms)
-    pick <- function(patterns) {
-      for (p in patterns) { hit <- which(grepl(p, low)); if (length(hit)) return(nms[hit[1]]) }
+    # A column that already has a role is not offered for another one
+    pick <- function(patterns, taken = NULL) {
+      free <- !nms %in% taken
+      for (p in patterns) { hit <- which(free & grepl(p, low)); if (length(hit)) return(nms[hit[1]]) }
       NULL
     }
     result <- pick(c("^result$", "^value$", "^wert$", "result", "value", "wert",
@@ -92,32 +173,127 @@ CORE <- quote({
       share <- vapply(df, function(x) mean(!is.na(as_number(x))), numeric(1))
       if (any(share > 0.8)) result <- nms[which.max(share)]
     }
-    list(result = result,
-         age = pick(c("^age$", "^alter$", "age", "alter", "years", "jahre")),
-         sex = pick(c("^sex$", "^gender$", "^geschlecht$", "sex", "gender", "geschlecht")),
-         trimester = pick(c("trimester", "trimenon", "gestation", "ssw")))
+    age <- pick(c("^age$", "^alter$", "age", "alter", "years", "jahre"), result)
+    sex <- pick(c("^sex$", "^gender$", "^geschlecht$", "sex", "gender", "geschlecht"),
+                c(result, age))
+    # "ssw" only as a word of its own, because "Messwert" contains it as well
+    trimester <- pick(c("trimester", "trimenon", "gestation", "(^|[^a-z])ssw([^a-z]|$)"),
+                      c(result, age, sex))
+    list(result = result, age = age, sex = sex, trimester = trimester)
   }
+  
+  is_label <- function(x, labels) tolower(x) %in% labels
   
   normalise_sex <- function(x, female = NULL, male = NULL, diverse = NULL) {
     x <- trimws(as.character(x)); x[!nzchar(x)] <- NA_character_
     out <- ifelse(is.na(x), NA_character_, "X")
-    out[x %in% c(FEMALE_LABELS,  female )] <- "F"
-    out[x %in% c(MALE_LABELS,    male   )] <- "M"
-    out[x %in% c(DIVERSE_LABELS, diverse)] <- "D"
+    out[is_label(x, FEMALE_LABELS)  | x %in% female ] <- "F"
+    out[is_label(x, MALE_LABELS)    | x %in% male   ] <- "M"
+    out[is_label(x, DIVERSE_LABELS) | x %in% diverse] <- "D"
     factor(out, levels = SEX_LEVELS)
   }
   
-  prepare_data <- function(raw, cols, sex_labels = list()) {
+  # Reads numbers in German (1.234,5) and English (1,234.5) notation. Most values
+  # show by themselves which sign is the decimal one. "1,234" and "1.234" do not,
+  # they can also mean 1234. These open values are read
+  #   - with the decimal sign chosen by the user, if there is one,
+  #   - the way that fits the other results, if the other way is far off,
+  #   - like the rest of the column, if that shows only one decimal sign,
+  #   - as decimals, if the column holds nothing else.
+  # In all other cases they are left out instead of being wrong by a factor of 1000.
+  read_numbers <- function(values, decimal = "auto") {
+    as_plain <- function(txt, sign, text = FALSE) {
+      comma <- sign %in% ","; point <- sign %in% "."
+      txt[comma] <- sub(",", ".", gsub(".", "", txt[comma], fixed = TRUE), fixed = TRUE)
+      txt[point] <- gsub(",", "", txt[point], fixed = TRUE)
+      if (text) txt else suppressWarnings(as.numeric(txt))
+    }
+    x <- trimws(as.character(values)); x[!nzchar(x)] <- NA_character_
+    u <- unique(x); row <- match(x, u)
+    below <- !is.na(u) & startsWith(u, "<")
+    txt <- trimws(sub("^<", "", u))
+    is <- function(pattern) !is.na(txt) & grepl(paste0("^[+-]?(", pattern, ")$"), txt)
+    exponent <- "([eE][+-]?[0-9]+)?"
+    
+    whole <- is(paste0("[0-9]+", exponent))
+    open  <- !is.numeric(values) & is("[1-9][0-9]{0,2}[.,][0-9]{3}")
+    sign  <- rep(NA_character_, length(u))
+    sign[is(paste0("([0-9]+[.][0-9]*|[.][0-9]+)", exponent))] <- "."
+    sign[is(paste0("([0-9]+,[0-9]*|,[0-9]+)", exponent))]     <- ","
+    sign[is("[0-9]{1,3}(,[0-9]{3})+[.][0-9]+|[0-9]{1,3}(,[0-9]{3}){2,}")]     <- "."
+    sign[is("[0-9]{1,3}([.][0-9]{3})+,[0-9]+|[0-9]{1,3}([.][0-9]{3}){2,}")] <- ","
+    sign[open] <- NA
+    
+    shown <- unique(sign[!is.na(sign)])
+    known <- whole | !is.na(sign)
+    mark <- ifelse(open, gsub("[^.,]", "", txt), NA)
+    marks <- unique(mark[open])
+    chosen <- decimal %in% c(".", ",")
+    use <- if (chosen) decimal else if (length(shown) == 1L && length(marks) < 2L) shown else NA_character_
+    sign[open] <- use
+    
+    if (any(open) && !chosen && any(known)) {
+      as_decimal <- ifelse(open, abs(as_plain(txt, mark)), NA)
+      clear <- ifelse(known & !below, as_plain(txt, sign), NA)[row]
+      q <- stats::quantile(clear[clear > 0], c(0.01, 0.99), na.rm = TRUE, names = FALSE)
+      fits <- function(v) (v >= q[1] / 3 & v <= q[2] * 3) %in% TRUE
+      off  <- function(v) (v < q[1] / 30 | v > q[2] * 30) %in% TRUE
+      thousands <- fits(as_decimal * 1000) & off(as_decimal)
+      decimals  <- fits(as_decimal) & off(as_decimal * 1000)
+      for (m in marks) {
+        same <- mark %in% m
+        if (is.na(use)) {     # results that could be both follow a clear majority with the same sign
+          n <- c(sum((thousands & same)[row]), sum((decimals & same)[row]))
+          if (min(n) == 0L && max(n) >= 0.5 * sum(same[row]))
+            sign[same] <- if (n[1] > 0L) setdiff(c(".", ","), m) else m
+        }
+        sign[same & thousands] <- setdiff(c(".", ","), m)
+        sign[same & decimals]  <- m
+      }
+    } else if (any(open) && is.na(use) && length(marks) == 1L) sign[open] <- marks
+    
+    left_out <- open & is.na(sign)
+    assumed  <- open & !left_out & !(sign %in% use)
+    value <- as_plain(txt, sign)
+    value[below | left_out | !(known | open)] <- NA_real_
+    plain <- as_plain(txt, sign, text = TRUE)
+    shows <- which(if (any(assumed)) assumed else open & !left_out)[1]
+    list(value = value[row], text = ifelse(below, paste0("<", plain), plain)[row],
+         left_out = left_out[row],
+         format = list(status = if (chosen) "chosen" else if (any(left_out)) "unclear"
+                       else if (any(assumed)) "assumed" else "clear",
+                       decimal = use, both_signs = length(shown) == 2L, assumed = any(assumed),
+                       n_open = sum(open[row]), n_left_out = sum(left_out[row]),
+                       example = txt[shows], read_as = plain[shows],
+                       left_example = txt[which(left_out)[1]]))
+  }
+  
+  number_format_text <- function(f) c(
+    if (f$n_left_out > 0L) paste(
+      sprintf("%s result%s such as \"%s\" can mean %s or %s and %s left out.",
+              format(f$n_left_out, big.mark = ","), if (f$n_left_out == 1L) "" else "s",
+              f$left_example, sub(",", ".", f$left_example, fixed = TRUE),
+              sub("[.,]", "", f$left_example), if (f$n_left_out == 1L) "is" else "are"),
+      if (f$both_signs) paste("German and English notation both occur in this column,",
+                              "so choose a decimal sign only if it applies to all such results.")
+      else "Please choose the decimal sign."),
+    if (!is.na(f$decimal)) sprintf("Decimal sign: %s.", if (f$decimal == ",") "comma" else "point")
+    else if (f$both_signs && f$n_open == 0L)
+      "Decimal commas and decimal points both occur. Each result was read on its own.",
+    if (f$n_open > f$n_left_out) paste0(
+      sprintf("Results such as \"%s\" were read as %s.", f$example, f$read_as),
+      if (f$assumed) " Please check whether this is correct."))
+  
+  prepare_data <- function(raw, cols, sex_labels = list(), decimal = "auto") {
     if (is.null(cols$result) || !cols$result %in% names(raw))
       stop("Please choose which column holds the measured result.", call. = FALSE)
     n_input <- nrow(raw)
-    res_chr <- trimws(as.character(raw[[cols$result]]))
-    res_chr[!nzchar(res_chr)] <- NA_character_
-    res_chr <- gsub(",", ".", res_chr, fixed = TRUE)
-    censored <- !is.na(res_chr) & grepl("^<", res_chr)
-    res_num <- suppressWarnings(as.numeric(res_chr))
+    numbers <- read_numbers(raw[[cols$result]], decimal)
+    res_chr <- numbers$text; res_num <- numbers$value
+    censored <- !is.na(res_chr) & grepl("^<", res_chr) & !numbers$left_out
     discarded <- c("Empty"                 = sum(is.na(res_chr)),
-                   "Not a number"          = sum(!is.na(res_chr) & is.na(res_num) & !censored),
+                   "Not a number"          = sum(!is.na(res_chr) & is.na(res_num) & !censored & !numbers$left_out),
+                   "Decimal sign unclear"  = sum(numbers$left_out),
                    "Zero or negative"      = sum(!is.na(res_num) & res_num <= 0),
                    "Below limit of quantification" = sum(censored))
     res_num[!is.na(res_num) & res_num <= 0] <- NA_real_
@@ -146,8 +322,8 @@ CORE <- quote({
     rownames(out) <- NULL
     age_given <- age_given[keep]
     tri_given <- tri_given[keep]
-    seen <- trimws(sex_raw[!is.na(sex_raw) & nzchar(trimws(sex_raw))])
-    custom <- setdiff(seen, c(FEMALE_LABELS, MALE_LABELS, DIVERSE_LABELS))
+    seen <- unique(trimws(sex_raw[!is.na(sex_raw) & nzchar(trimws(sex_raw))]))
+    custom <- seen[!is_label(seen, c(FEMALE_LABELS, MALE_LABELS, DIVERSE_LABELS))]
     unknown <- setdiff(custom, unlist(sex_labels))
     list(data = out, report = list(
       n_input = n_input, n_usable = sum(!is.na(out$result)),
@@ -158,6 +334,7 @@ CORE <- quote({
       n_with_trimester = if (has_tri) sum(!is.na(out$trimester)) else 0L,
       n_bad_trimester = if (has_tri) sum(tri_given & is.na(out$trimester)) else 0L,
       discarded = discarded[discarded > 0], has_trimester = has_tri,
+      number_format = numbers$format,
       custom_labels = sort(unique(custom)),
       unknown_labels = sort(unique(unknown))))
   }
@@ -166,8 +343,8 @@ CORE <- quote({
     if (sex %in% c("M", "F", "D")) df <- df[!is.na(df$sex) & df$sex == sex, , drop = FALSE]
     if (!is.null(trimester) && "trimester" %in% names(df) && isTRUE(trimester %in% 1:3))
       df <- df[!is.na(df$trimester) & df$trimester == trimester, , drop = FALSE]
-    if (age_limits_valid(age_from, age_to))
-      df <- df[!is.na(df$age) & df$age >= age_from & df$age <= age_to, , drop = FALSE]
+    if (has_limit(age_from)) df <- df[!is.na(df$age) & df$age >= age_from, , drop = FALSE]
+    if (has_limit(age_to))   df <- df[!is.na(df$age) & df$age <= age_to, , drop = FALSE]
     df
   }
   
@@ -490,6 +667,7 @@ CORE <- quote({
     fit <- qgam::qgam(result ~ s(age), data = df, qu = 0.5)
     pred <- stats::predict(fit, newdata = data.frame(age = (groups$from + groups$to) / 2), se = TRUE)
     groups$median <- pred$fit
+    groups$curve  <- pred$fit
     ci_low <- pred$fit - 1.96 * pred$se.fit; ci_high <- pred$fit + 1.96 * pred$se.fit
     bin <- findInterval(df$age, groups$from)
     groups$count <- tabulate(bin[bin >= 1L], nbins = nrow(groups))
@@ -513,12 +691,18 @@ CORE <- quote({
       j <- findInterval(hi, ages)
       if (j < i) NA_real_ else stats::median(vals[i:j])
     }
+    # Two neighbouring groups only count as different when their medians differ in
+    # the direction of the fitted curve and the curve itself differs as well.
+    # That treats rising and falling trends alike, while noise is still merged.
     repeat {
       if (nrow(groups) <= 1L) break
-      gaps <- diff(groups$median)
+      curve_gaps <- diff(groups$curve)
+      gaps <- pmin(diff(groups$median) * sign(curve_gaps), abs(curve_gaps))
       idx <- which.min(gaps)
       if (gaps[idx] >= (if (nrow(groups) > max_groups) 0.50 else 0.25) * pu_absolute) break
       groups$to[idx]     <- groups$to[idx + 1L]
+      groups$curve[idx]  <- stats::weighted.mean(groups$curve[idx + 0:1],
+                                                 groups$count[idx + 0:1])
       groups$count[idx]  <- groups$count[idx] + groups$count[idx + 1L]
       groups$median[idx] <- window_median(groups$from[idx], groups$to[idx])
       groups <- groups[-(idx + 1L), , drop = FALSE]
@@ -551,13 +735,14 @@ CORE <- quote({
     formatC(x, format = "f", big.mark = ",",
             digits = if (abs(x) > 100) 0 else if (abs(x) > 10) 1 else 2)
   
-  method_settings_text <- function(method, opts = list()) {
+  method_settings_text <- function(method, opts = list(), decimals = 1L) {
     nb <- opts$nbootstrap %||% 0
     switch(method,
            refineR = sprintf("%s, %s", if (isTRUE(opts$modboxcox)) "modified Box-Cox" else "Box-Cox",
                              if (nb > 0) paste(nb, "bootstrap iterations") else "no bootstrap"),
            tml = if (isTRUE(opts$fast_tml)) "fast mode (3 significant figures)" else "full precision",
-           kosmic = "1 decimal place", "default settings")
+           kosmic = sprintf("%d decimal place%s", decimals, if (decimals == 1L) "" else "s"),
+           "default settings")
   }
   
   wrap_text <- function(txt, width, cex) {
@@ -677,9 +862,7 @@ CORE <- quote({
     field("Results used", format(result$n, big.mark = ","), L, COL2 - 0.02)
     field("Sex", switch(settings$sex %||% "A", A = "no selection", M = "male",
                         F = "female", D = "non-binary"), L, COL2 - 0.02)
-    field("Age", if (age_limits_valid(settings$age_from, settings$age_to))
-      sprintf("%s to %s", settings$age_from, settings$age_to) else "no selection",
-      L, COL2 - 0.02)
+    field("Age", age_range_label(settings$age_from, settings$age_to), L, COL2 - 0.02)
     if (isTRUE(settings$trimester %in% 1:3))
       field("Trimester", paste0(settings$trimester, "."), L, COL2 - 0.02)
     y_left_end <- y
@@ -687,7 +870,8 @@ CORE <- quote({
     y <- y_cols
     section("Method", COL2)
     field("Method", RI_METHODS[[result$method]], COL2, 0.955)
-    field("Settings", method_settings_text(result$method, settings$opts), COL2, 0.955)
+    field("Settings", method_settings_text(result$method, settings$opts, result$decimals %||% 1L),
+          COL2, 0.955)
     put("Reference", x = COL2, cex = .70, col = grey); down(.022)
     put(fit(METHOD_REFERENCES[[result$method]], COL2, .56, 0.955), x = COL2, cex = .56, col = grey)
     down(.026)
@@ -1045,7 +1229,7 @@ age_range_input <- function(id_from, id_to, label = "Age range") div(
       layout_columns(col_widths = c(6, 6), gap = "0.4rem", fill = FALSE,
                      numericInput(id_from, NULL, value = NA, min = 0),
                      numericInput(id_to, NULL, value = NA, min = 0))),
-  div(class = "form-text mt-0", "from / to (leave empty for all ages)"))
+  div(class = "form-text mt-0", "from / to (empty = no limit)"))
 
 task_button <- function(id, label, ...) input_task_button(
   id, label, ...,
@@ -1158,7 +1342,7 @@ ui <- page_navbar(
               sidebar = sidebar(width = 250, open = "always", resizable = FALSE,
                                 sex_radio("ex_sex"), age_range_input("ex_age_from", "ex_age_to"),
                                 conditionalPanel("input.advanced",
-                                                 sliderInput("max_groups",div(class="standard-text-dark", "Maximum number of age groups"),
+                                                 sliderInput("max_groups",div(class="standard-text-dark", "Desired number of age groups"),
                                                              min = 2, max = 12, value = 3, step = 1, ticks = FALSE)),
                                 task_button("run_sex", div(class="standard-text-white-bold", "Check sex differences"), class = "btn-primary w-100 mt-1"),
                                 task_button("run_drift",div(class="standard-text-white-bold", "Check age drift"), class = "btn-primary w-100 mt-1")),
@@ -1258,7 +1442,27 @@ output$column_ui <- renderUI({
                                optional("col_age",div(class = "standard-text-dark", "Age"), g$age), optional("col_sex",div(class = "standard-text-dark", "Sex"), g$sex),
                                conditionalPanel("input.advanced",
                                                 optional("col_trimester", div(class = "standard-text-dark","Trimester"), g$trimester))),
+                uiOutput("number_format_ui"),
                 uiOutput("sex_label_ui")))
+  })
+  
+  # The choice belongs to one result column, so a new file or column resets it.
+  decimal_sign <- reactiveVal("auto")
+  observeEvent(input$decimal_sign, decimal_sign(input$decimal_sign))
+  observeEvent(list(raw(), input$col_result), decimal_sign("auto"))
+  
+  output$number_format_ui <- renderUI({
+    f <- prepared()$report$number_format
+    txt <- if (!is.null(f)) number_format_text(f)
+    if (!length(txt)) return(NULL)
+    left_out <- f$n_left_out > 0L
+    div(class = "mt-2",
+        if (left_out) div(class = "text-danger small", txt[1]),
+        div(class = "standard-text-light", paste(if (left_out) txt[-1] else txt, collapse = " ")),
+        if (f$n_open > 0L)
+          radioButtons("decimal_sign", div(class = "standard-text-dark", "Decimal sign"), inline = TRUE,
+                       choices = c("automatic" = "auto", "comma (1.234,5)" = ",", "point (1,234.5)" = "."),
+                       selected = isolate(decimal_sign())))
   })
 
   
@@ -1288,7 +1492,7 @@ output$column_ui <- renderUI({
   prepared <- reactive({
     df <- raw(); cm <- col_map()
     if (is.null(df) || is.null(cm$result) || !all(unlist(cm) %in% names(df))) return(NULL)
-    tryCatch(prepare_data(df, cm, sex_labels()),
+    tryCatch(prepare_data(df, cm, sex_labels(), decimal_sign()),
              error = function(e) { notify_error(e); NULL })
   })
   
@@ -1354,8 +1558,9 @@ output$column_ui <- renderUI({
       if (length(r$discarded)) card(
         card_header("What happened to the discarded rows"),
         html_dl(Map(function(label, n) c(label, paste0(big(n),
-                                                       if (label == "Below limit of quantification")
-                                                         " <LOQ - only used by TMC")),
+                                                       switch(label,
+                                                              "Below limit of quantification" = " <LOQ - only used by TMC",
+                                                              "Decimal sign unclear" = " - see the note on the decimal sign above"))),
                     names(r$discarded), r$discarded), dt_class = "col-sm-3", dd_class = "col-sm-9")))
   })
   
@@ -1486,12 +1691,22 @@ output$column_ui <- renderUI({
     updateNumericInput(session, "ri_age_to", value = input$ex_age_to)
   }
   
+  age_range_ok <- function(from, to) {
+    if (age_limits_valid(from, to)) return(TRUE)
+    showNotification(paste("Please check the age range: \"from\" must not be greater than",
+                           "\"to\", and ages cannot be negative."),
+                     type = "error", duration = 10)
+    FALSE
+  }
+  
   observeEvent(input$run_sex, {
+    req(age_range_ok(input$ex_age_from, input$ex_age_to))
     d <- explore_subset(); sync_to_ri()
     sex_task$invoke(list(df = d[, c("result", "sex")]))
   })
   
   observeEvent(input$run_drift, {
+    req(age_range_ok(input$ex_age_from, input$ex_age_to))
     d <- explore_subset(); sync_to_ri()
     drift_task$invoke(list(df = d[, c("result", "age")], max_groups = input$max_groups %||% 3))
   })
@@ -1561,6 +1776,7 @@ output$column_ui <- renderUI({
   })
   
   observeEvent(input$run_ri, {
+    req(age_range_ok(input$ri_age_from, input$ri_age_to))
     d <- req(dat())
     tri <- if (isTRUE(prepared()$report$has_trimester)) as.integer(input$ri_trimester)
     d <- subset_data(d, sex = input$ri_sex, age_from = input$ri_age_from,
@@ -1651,8 +1867,7 @@ output$column_ui <- renderUI({
     rows <- c(rows, list(c("n", big(v$n)),
                          c("Sex", switch(s$sex, A = "no selection", M = "male", F = "female",
                                          D = "non-binary")),
-                         c("Age", if (age_limits_valid(s$age_from, s$age_to))
-                           sprintf("%s to %s", s$age_from, s$age_to) else "no selection")))
+                         c("Age", age_range_label(s$age_from, s$age_to))))
     if (isTRUE(s$trimester %in% 1:3))
       rows <- c(rows, list(c("Trimester", paste0(s$trimester, "."))))
     rows <- c(rows, list(c("Method", RI_METHODS[[v$method]])))
@@ -1670,7 +1885,7 @@ output$column_ui <- renderUI({
   for (ids in list(c("ex_age_from", "ex_age_to"), c("ri_age_from", "ri_age_to"))) local({
     id <- ids
     observe(session$sendCustomMessage("rrr-mark-range",
-                                      list(id = paste0(id[1], "_wrap"), invalid = isTRUE(input[[id[1]]] > input[[id[2]]]))))
+                                      list(id = paste0(id[1], "_wrap"), invalid = !age_limits_valid(input[[id[1]]], input[[id[2]]]))))
   })
 }
 

@@ -205,9 +205,15 @@ tier("ingest", {
 
   ok("age window valid", E$age_limits_valid(18, 45))
   ok("age window inverted", !E$age_limits_valid(45, 18))
-  ok("age window empty", !E$age_limits_valid(18, 18))
-  ok("age window NA", !E$age_limits_valid(NA, 45))
+  ok("age window single age", E$age_limits_valid(18, 18))
+  ok("age window open below", E$age_limits_valid(NA, 45))
+  ok("age window open above", E$age_limits_valid(18, NA))
+  ok("age window empty", E$age_limits_valid(NA, NA) && E$age_limits_valid(NULL, NULL))
   ok("age window negative", !E$age_limits_valid(-5, -1))
+  eq("age window labels",
+     c(E$age_range_label(18, 45), E$age_range_label(18, NA), E$age_range_label(NA, 45),
+       E$age_range_label(NA, NA)),
+     c("18 to 45", "18 and older", "up to 45", "no selection"))
 
   for (sep in c("\t", ";", ",")) {
     d <- E$read_pasted_text(paste0("result", sep, "age\n1.5", sep, "20\n2.5", sep, "30"))
@@ -225,8 +231,44 @@ tier("ingest", {
 
   fails("paste needs two lines", E$read_pasted_text("result;age"),
         "header line and at least one data row")
-  fails("paste needs a separator", E$read_pasted_text("resultage\n1.5"),
-        "No column separator found")
+  d <- E$read_pasted_text("Result value\n5,4\n< 5\n6,1")
+  eq("paste single column", d, data.frame("Result value" = c("5,4", "< 5", "6,1"),
+                                          check.names = FALSE))
+  d <- E$read_pasted_text("\"result\",\"age\"\n\"5,4\",\"42\"\n\"6,1\",\"37\"")
+  eq("paste quoted csv", d, data.frame(result = c("5,4", "6,1"), age = c("42", "37")))
+  d <- E$read_pasted_text("\tresult\tage\n1\t5.4\t42\n2\t6.1\t37\n")
+  eq("paste blank first header", d, data.frame(V1 = c("1", "2"), result = c("5.4", "6.1"),
+                                               age = c("42", "37")))
+  eq("paste tab beats spaces in names",
+     names(E$read_pasted_text("Result in mg per dl\tAge\n5.4\t42")), c("Result in mg per dl", "Age"))
+  eq("paste stray quote keeps all rows",
+     nrow(E$read_pasted_text("result;note\n5.4;\"a\n6.1;b\n7.2;c")), 3L)
+  eq("paste trailing separators", ncol(E$read_pasted_text("result;age\n5.4;42;;\n6.1;37")), 2L)
+  fails("paste decimal comma in comma separated rows",
+        E$read_pasted_text("result,age\n6,37\n\n5,4,42"), "Line 4 has more columns.*decimal commas")
+  fails("paste header with too few columns", E$read_pasted_text("result\n5,4;42"),
+        "Line 2 has more columns")
+
+  as_file <- function(...) { p <- tempfile(fileext = ".csv"); writeLines(c(...), p); p }
+  values <- sprintf("%d,%d", rep(50:59, 30), rep(0:9, each = 30))
+  eq("file with one decimal comma column", E$read_table_file(as_file("Wert", values)),
+     data.frame(Wert = values))
+  some <- ifelse(seq_along(values) %% 3 == 0, values, "52")
+  eq("file with few decimal commas", E$read_table_file(as_file("Wert", some))$Wert, some)
+  eq("file with byte order mark",
+     E$read_table_file(as_file(paste0("\ufeff", "Wert"), values))$Wert, values)
+  fails("file with decimal commas in comma separated rows",
+        E$read_table_file(as_file("Wert,Alter", paste0(values, ",42"))), "Line 2 has more columns.*decimal commas")
+  fails("file is not cut off at a longer row",
+        E$read_table_file(as_file("Wert;Alter", rep("5,4;42", 200), "5,4;42;m", rep("5,4;42", 50))),
+        "Line 202 has more columns")
+  eq("file with short rows is padded",
+     dim(E$read_table_file(as_file("Wert;Alter;Text", rep("5,4;42;a", 200), "6,1;37", rep("5,4;42;a", 50)))),
+     c(251L, 3L))
+  eq("file with spaces and decimal commas",
+     E$read_table_file(as_file("Wert Alter", paste(values, "42")))$Wert, values)
+  eq("file with row names is still read",
+     E$read_table_file(as_file("result,age", paste(1:200, "5.4", "42", sep = ",")))$result[1:2], c("5.4", "5.4"))
 
   p <- tempfile(fileext = ".csv")
   writeLines(c("result,age,sex", "1.5,20,F", "2.5,30,M"), p)
@@ -248,6 +290,13 @@ tier("ingest", {
   eq("guess german", c(g$result, g$age, g$sex), c("Wert", "Alter", "Geschlecht"))
   eq("guess trimester", E$guess_columns(data.frame(Trimenon = "1", Wert = "2"))$trimester,
      "Trimenon")
+  ok("Messwert is not a trimester", is.null(E$guess_columns(
+    data.frame(Messwert = "1", Alter = "2", Geschlecht = "F"))$trimester))
+  for (nm in c("SSW", "ssw_probe", "Probe (SSW)"))
+    eq(paste("trimester guessed from", nm), E$guess_columns(
+      stats::setNames(data.frame("1", "2"), c("Messwert", nm)))$trimester, nm)
+  g <- E$guess_columns(data.frame(average_result = "1", Alter = "2"))
+  eq("one column gets one role", c(g$result, g$age), c("average_result", "Alter"))
   eq("exact header beats substring",
      E$guess_columns(data.frame(result_flag = "x", result = "1"))$result, "result")
   eq("numeric fallback",
@@ -256,10 +305,61 @@ tier("ingest", {
   ok("no guess when nothing numeric",
      is.null(E$guess_columns(data.frame(label = c("a", "b"), note = c("x", "y")))$result))
 
+  reads <- function(label, x, value, status, ...) {
+    r <- E$read_numbers(x, ...)
+    eq(paste("numbers:", label), r$value, value, tol = 1e-12)
+    eq(paste("numbers:", label, "status"), r$format$status, status)
+  }
+  reads("German", c("950,5", "1.234,5", "1.234", "1.234.567"), c(950.5, 1234.5, 1234, 1234567), "clear")
+  reads("English", c("950.5", "1,234.5", "1,234", "1,234,567"), c(950.5, 1234.5, 1234, 1234567), "clear")
+  reads("three decimals, comma", c("0,125", "1,234"), c(0.125, 1.234), "clear")
+  reads("three decimals, point", c("0.125", "1.234"), c(0.125, 1.234), "clear")
+  reads("both signs without open values", c("5,4", "6.1", "7"), c(5.4, 6.1, 7), "clear")
+  reads("open value could be both", c("5,4", "6.1", "1,234", "1.234,5"), c(5.4, 6.1, NA, 1234.5), "unclear")
+  reads("both notations, thousands fit", c("950,5", "1.234,5", "1,100.5", "1,015", "1.020"),
+        c(950.5, 1234.5, 1100.5, 1015, 1020), "assumed")
+  reads("both notations, decimals fit", c("1,5", "2.5", "1,015", "1.020"), c(1.5, 2.5, 1.015, 1.020), "assumed")
+  reads("both signs, comma chosen", c("5,4", "6.1", "1,234", "1.234"), c(5.4, 6.1, 1.234, 1234),
+        "chosen", decimal = ",")
+  reads("both signs, point chosen", c("5,4", "6.1", "1,234", "1.234"), c(5.4, 6.1, 1234, 1.234),
+        "chosen", decimal = ".")
+  reads("thousands next to small whole numbers", c("850", "990", "1,020", "1,105"),
+        c(850, 990, 1020, 1105), "assumed")
+  reads("only three decimals", c("1.015", "1.020"), c(1.015, 1.020), "assumed")
+  reads("thousands next to large whole numbers", c("850", "1500", "1,020"), c(850, 1500, 1020), "assumed")
+  reads("only open values in both notations", c("1,234", "1.234"), c(NA_real_, NA_real_), "unclear")
+  reads("few English values in a German column", c("1,5", "2,52", "1.234"), c(1.5, 2.52, 1.234), "assumed")
+  reads("few German values in an English column", c("950.5", "880.1", "1.020"), c(950.5, 880.1, 1020), "assumed")
+  reads("wide range in one notation", c("0,5", "80,2", "1.234,5", "2.100"), c(0.5, 80.2, 1234.5, 2100), "clear")
+  reads("only zeros besides", c("0", "1,234"), c(0, NA), "unclear")
+  reads("already numeric", c(850, 2, 1.234), c(850, 2, 1.234), "clear")
+  reads("scientific", c("1.234E3", "1,2e-1", "3e2"), c(1234, 0.12, 300), "clear")
+  reads("not a number", c("abc", ">100", "12.34,5", "1 234", "", NA, "5 mg"), rep(NA_real_, 7), "clear")
+  eq("numbers: censored text", E$read_numbers(c("<1.000,5", "< 0,5", "<LOQ", "2,5"))$text,
+     c("<1000.5", "<0.5", "<LOQ", "2.5"))
+
+  mixed <- data.frame(result = c("5,4", "60.1", "1,234", "<1,234", "abc"))
+  p <- E$prepare_data(mixed, list(result = "result"))
+  eq("unclear results are left out", p$data$result, c(5.4, 60.1))
+  eq("unclear results are counted", p$report$discarded,
+     c("Not a number" = 1L, "Decimal sign unclear" = 2L))
+  ok("unclear results are explained",
+     grepl("^2 results such as \"1,234\" can mean 1.234 or 1234 and are left out",
+           E$number_format_text(p$report$number_format)[1]))
+  p <- E$prepare_data(mixed, list(result = "result"), decimal = ".")
+  eq("chosen sign is applied", p$data$result_chr, c("5.4", "60.1", "1234", "<1234"))
+
   eq("sex levels", levels(E$normalise_sex("F")), c("F", "M", "D", "X"))
   ok("female labels", all(as.character(E$normalise_sex(E$FEMALE_LABELS)) == "F"))
   ok("male labels", all(as.character(E$normalise_sex(E$MALE_LABELS)) == "M"))
   ok("diverse labels", all(as.character(E$normalise_sex(E$DIVERSE_LABELS)) == "D"))
+  eq("sex labels ignore case",
+     as.character(E$normalise_sex(c("Male", "MALE", "Female", "FEMALE", "MANN", "frau",
+                                    "Weiblich", "M\u00c4NNLICH", "DIVERSE"))),
+     c("M", "M", "F", "F", "M", "F", "F", "M", "D"))
+  eq("no assignment needed for other case",
+     E$prepare_data(data.frame(result = c("1", "2", "3"), sex = c("Male", "FEMALE", "Dame")),
+                    list(result = "result", sex = "sex"))$report$custom_labels, "Dame")
   eq("unknown sex", as.character(E$normalise_sex("Nonsense")), "X")
   ok("blank sex is NA", is.na(E$normalise_sex("")))
   eq("custom female label", as.character(E$normalise_sex("Dame", female = "Dame")), "F")
@@ -327,8 +427,11 @@ tier("ingest", {
   eq("subset absent group", nrow(E$subset_data(df, sex = "D")), 0L)
   eq("subset age window", nrow(E$subset_data(df, age_from = 20, age_to = 40)), 3L)
   eq("subset trimester", nrow(E$subset_data(df, trimester = 2)), 2L)
-  eq("subset unusable window ignored",
-     nrow(E$subset_data(df, age_from = 40, age_to = 20)), 6L)
+  eq("subset open above", E$subset_data(df, age_from = 40)$age, c(40, 50, 60))
+  eq("subset open below", E$subset_data(df, age_to = 20)$age, c(10, 20))
+  eq("subset single age", E$subset_data(df, age_from = 20, age_to = 20)$age, 20)
+  eq("subset inverted window selects nothing",
+     nrow(E$subset_data(df, age_from = 40, age_to = 20)), 0L)
 })
 
 
@@ -401,11 +504,29 @@ tier("guards", {
         E$compute_reference_interval(rnorm(600, 100, 10), method = "nonsense"),
         "Unknown method")
 
+  local({
+    source(file.path(ROOT, "TMC13mod.R"), local = TRUE)
+    set.seed(3)
+    v <- round(rnorm(1000, 40, 5), 1)
+    big <- quiet(tmc(as.character(v)))
+    small <- quiet(tmc(as.character(round(v / 100, 3))))
+    eq("tmc handles values below 1", c(small$RL1, small$RL2) * 100,
+       c(big$RL1, big$RL2), tol = 0.02)
+    eq("tmc rounding unit below 1", small$round.unit, 0.001, tol = 1e-9)
+    chr <- ifelse(v < 32, "<0.32", as.character(round(v / 100, 3)))
+    cens <- quiet(tmc(chr))
+    ok("tmc handles censored values below 1",
+       all(is.finite(c(cens$RL1, cens$RL2))) && cens$RL1 < cens$RL2 && cens$RL2 < 1)
+  })
+
   if (have("tidykosmic")) {
-    r <- E$compute_reference_interval(rep(seq(80L, 120L), length.out = 600), method = "kosmic",
-                                      base_path = SCRIPTS)
-    ok("kosmic refuses whole numbers", !isTRUE(r$ok) &&
-         grepl("at least one decimal place", r$message))
+    set.seed(1)
+    r <- E$compute_reference_interval(round(rnorm(2000, 100, 10)), method = "kosmic")
+    ok("kosmic accepts whole numbers", isTRUE(r$ok) && r$limits[1] < r$limits[2])
+    eq("kosmic resolution for whole numbers", r$decimals, 0L)
+    r <- E$compute_reference_interval(rep(seq(80L, 120L), length.out = 600), method = "kosmic")
+    ok("kosmic refuses data without a peak", !isTRUE(r$ok) &&
+         grepl("kosmic cannot be used", r$message, fixed = TRUE))
   } else skip("tidykosmic")
 
   df <- data.frame(result = c(rnorm(600, 100, 10), rnorm(50, 130, 10)),
@@ -467,6 +588,8 @@ tier("guards", {
   eq("p missing", E$format_p(NA), "n/a")
   for (m in names(E$RI_METHODS))
     ok(paste("settings text for", m), is.character(E$method_settings_text(m, list())))
+  eq("settings text shows the kosmic resolution",
+     E$method_settings_text("kosmic", list(), 0L), "0 decimal places")
 
   result <- list(ok = TRUE, method = "reflimr", n = 600L, limits = c(80.2, 119.8),
                  ci = NULL, lambda = NA_real_, note = "test", plot = NULL)
@@ -636,6 +759,21 @@ tier("app", suppressPackageStartupMessages({
   })
 
   testServer(ROOT, {
+    session$setInputs(pasted = "result;other\n5,4;1,5\n60.1;2,5\n1,234;3,5", use_paste = 1)
+    session$setInputs(col_result = "result", col_age = "", col_sex = "", col_trimester = "")
+    eq("unclear result left out", prepared()$report$n_usable, 2L)
+    ok("decimal sign is offered", grepl("decimal_sign", output$number_format_ui$html, fixed = TRUE))
+    session$setInputs(decimal_sign = ",")
+    eq("decimal sign applied", dat()$result, c(5.4, 60.1, 1.234))
+    session$setInputs(col_result = "other")
+    eq("another column resets the decimal sign", decimal_sign(), "auto")
+    ok("no choice without open values", !grepl("decimal_sign", output$number_format_ui$html, fixed = TRUE))
+    session$setInputs(col_result = "result", decimal_sign = ".")
+    session$setInputs(pasted = "result;other\n5,4;1,5\n60.1;2,5\n1,234;3,6", use_paste = 2)
+    eq("new data reset the decimal sign", decimal_sign(), "auto")
+  })
+
+  testServer(ROOT, {
     session$setInputs(pasted = "no-separator-here")
     session$setInputs(use_paste = 1)
     ok("bad paste leaves data empty", is.null(raw()))
@@ -756,6 +894,14 @@ abc;37;M
     ok("subset is smaller", nrow(s) > 0L && nrow(s) < 3000L)
     session$setInputs(ex_sex = "A", ex_age_from = NA, ex_age_to = NA)
     eq("no filter selects everything", nrow(explore_subset()), 3000L)
+    session$setInputs(ex_age_from = 60)
+    ok("lower age limit works alone", nrow(explore_subset()) < 3000L &&
+         all(explore_subset()$age >= 60))
+    session$setInputs(ex_age_from = 45, ex_age_to = 18, ri_sex = "A", ri_age_from = 45,
+                      ri_age_to = 18, method = "reflimr", compare = FALSE)
+    session$setInputs(run_sex = 1, run_drift = 1, run_ri = 1)
+    eq("inverted age range starts nothing",
+       c(sex_task$status(), drift_task$status(), ri_task$status()), rep("initial", 3))
   })
 
   testServer(ROOT, {
@@ -829,6 +975,22 @@ tier("stratification", {
     set.seed(99); b <- quiet(E$compute_age_drift(p$data, max_points = 1000L))
     ok("drift subsamples above max_points", isTRUE(a$subsampled) && a$n_used == 1000L)
     eq("seeded subsample is repeatable", a$groups, b$groups)
+
+    set.seed(7)
+    age <- round(runif(3000, 18, 90), 1); noise <- rnorm(3000, 0, 10)
+    drift <- function(centre) quiet(E$compute_age_drift(
+      data.frame(result = round(centre + noise, 1), age = age)))
+    rising  <- drift(70 + 60 * (age - 18) / 72)
+    falling <- drift(130 - 60 * (age - 18) / 72)
+    step    <- drift(ifelse(age < 50, 120, 90))
+    flat    <- drift(100)
+    ok("rising trend is stratified", isTRUE(rising$stratification_needed) &&
+         all(diff(rising$groups$median) > 0))
+    ok("falling trend is stratified", isTRUE(falling$stratification_needed) &&
+         all(diff(falling$groups$median) < 0))
+    eq("downward step gives two groups", nrow(step$groups), 2L)
+    ok("downward step is found at the right age", abs(step$groups$to[1] - 50) <= 1)
+    ok("flat data is not stratified", identical(flat$stratification_needed, FALSE))
   } else skip("qgam")
 })
 
@@ -844,7 +1006,7 @@ tier("methods", {
     method <- case$method
 
     if (method == "kosmic" && !have("tidykosmic")) { skip(id); next }
-    files <- switch(method, tmc = c("TMC.settings.R", "TMC.functions.R"), tml = "TML.R", NULL)
+    files <- switch(method, tmc = "TMC13mod.R", tml = "TML.R", NULL)
     if (!is.null(files) && !all(file.exists(file.path(SCRIPTS, files)))) {
       remark("skipped ", id, ": ", paste(files, collapse = " + "), " not in ", SCRIPTS)
       skip(id)
