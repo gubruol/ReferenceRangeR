@@ -1002,7 +1002,7 @@ ui <- page_navbar(
               sidebar = sidebar(width = 250, open = "always", resizable = FALSE,
                                 sex_radio("ex_sex"), age_range_input("ex_age_from", "ex_age_to"),
                                 conditionalPanel("input.advanced",
-                                                 sliderInput("max_groups",div(class="standard-text-dark", "Maximum number of age groups"),
+                                                 sliderInput("max_groups",div(class="standard-text-dark", "Desired number of age groups"),
                                                              min = 2, max = 12, value = 3, step = 1, ticks = FALSE)),
                                 task_button("run_sex", div(class="standard-text-white-bold", "Check sex differences"), class = "btn-primary w-100 mt-1"),
                                 task_button("run_drift",div(class="standard-text-white-bold", "Check age drift"), class = "btn-primary w-100 mt-1")),
