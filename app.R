@@ -385,6 +385,7 @@ CORE <- quote({
     fit <- qgam::qgam(result ~ s(age), data = df, qu = 0.5)
     pred <- stats::predict(fit, newdata = data.frame(age = (groups$from + groups$to) / 2), se = TRUE)
     groups$median <- pred$fit
+    groups$curve  <- pred$fit
     ci_low <- pred$fit - 1.96 * pred$se.fit; ci_high <- pred$fit + 1.96 * pred$se.fit
     bin <- findInterval(df$age, groups$from)
     groups$count <- tabulate(bin[bin >= 1L], nbins = nrow(groups))
@@ -408,12 +409,18 @@ CORE <- quote({
       j <- findInterval(hi, ages)
       if (j < i) NA_real_ else stats::median(vals[i:j])
     }
+    # Two neighbouring groups only count as different when their medians differ in
+    # the direction of the fitted curve and the curve itself differs as well.
+    # That treats rising and falling trends alike, while noise is still merged.
     repeat {
       if (nrow(groups) <= 1L) break
-      gaps <- diff(groups$median)
+      curve_gaps <- diff(groups$curve)
+      gaps <- pmin(diff(groups$median) * sign(curve_gaps), abs(curve_gaps))
       idx <- which.min(gaps)
       if (gaps[idx] >= (if (nrow(groups) > max_groups) 0.50 else 0.25) * pu_absolute) break
       groups$to[idx]     <- groups$to[idx + 1L]
+      groups$curve[idx]  <- stats::weighted.mean(groups$curve[idx + 0:1],
+                                                 groups$count[idx + 0:1])
       groups$count[idx]  <- groups$count[idx] + groups$count[idx + 1L]
       groups$median[idx] <- window_median(groups$from[idx], groups$to[idx])
       groups <- groups[-(idx + 1L), , drop = FALSE]

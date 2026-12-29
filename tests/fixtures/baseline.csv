@@ -1,6 +1,6 @@
 id;method;n;lower;upper
 demo_sex;sex;3000;0.309157349211279;0.6
-demo_drift;drift;3;56.2;68.6
+demo_drift;drift;3;54.4;68.6
 demo_refiner;refineR;3000;31.5249404322306;49.5850486216478
 demo_reflimr;reflimr;3000;31;47.7
 demo_kosmic;kosmic;3000;31.8060299845694;46.6458555922811

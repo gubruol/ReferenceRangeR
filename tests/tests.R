@@ -707,6 +707,22 @@ tier("stratification", {
     set.seed(99); b <- quiet(E$compute_age_drift(p$data, max_points = 1000L))
     ok("drift subsamples above max_points", isTRUE(a$subsampled) && a$n_used == 1000L)
     eq("seeded subsample is repeatable", a$groups, b$groups)
+
+    set.seed(7)
+    age <- round(runif(3000, 18, 90), 1); noise <- rnorm(3000, 0, 10)
+    drift <- function(centre) quiet(E$compute_age_drift(
+      data.frame(result = round(centre + noise, 1), age = age)))
+    rising  <- drift(70 + 60 * (age - 18) / 72)
+    falling <- drift(130 - 60 * (age - 18) / 72)
+    step    <- drift(ifelse(age < 50, 120, 90))
+    flat    <- drift(100)
+    ok("rising trend is stratified", isTRUE(rising$stratification_needed) &&
+         all(diff(rising$groups$median) > 0))
+    ok("falling trend is stratified", isTRUE(falling$stratification_needed) &&
+         all(diff(falling$groups$median) < 0))
+    eq("downward step gives two groups", nrow(step$groups), 2L)
+    ok("downward step is found at the right age", abs(step$groups$to[1] - 50) <= 1)
+    ok("flat data is not stratified", identical(flat$stratification_needed, FALSE))
   } else skip("qgam")
 })
 
