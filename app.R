@@ -17,9 +17,10 @@ CORE <- quote({
   
   `%||%` <- function(x, y) if (is.null(x)) y else x
   
-  MALE_LABELS    <- c("male", "männlich", "Mann", "M", "m")
-  FEMALE_LABELS  <- c("female", "weiblich", "Frau", "F", "f", "W", "w")
-  DIVERSE_LABELS <- c("D", "d", "diverse", "Diverse")
+  # Compared without regard to upper and lower case
+  MALE_LABELS    <- c("m", "male", "mann", "männlich")
+  FEMALE_LABELS  <- c("f", "w", "female", "frau", "weiblich")
+  DIVERSE_LABELS <- c("d", "diverse")
   SEX_LEVELS     <- c("F", "M", "D", "X")
   MIN_N <- 500L; WARN_N_SMALL <- 2000L; WARN_N_LARGE <- 100000L; MIN_GROUP_N <- 100L
   RI_METHODS <- c(refineR = "refineR", tmc = "TMC", tml = "TML",
@@ -98,12 +99,14 @@ CORE <- quote({
          trimester = pick(c("trimester", "trimenon", "gestation", "ssw")))
   }
   
+  is_label <- function(x, labels) tolower(x) %in% labels
+  
   normalise_sex <- function(x, female = NULL, male = NULL, diverse = NULL) {
     x <- trimws(as.character(x)); x[!nzchar(x)] <- NA_character_
     out <- ifelse(is.na(x), NA_character_, "X")
-    out[x %in% c(FEMALE_LABELS,  female )] <- "F"
-    out[x %in% c(MALE_LABELS,    male   )] <- "M"
-    out[x %in% c(DIVERSE_LABELS, diverse)] <- "D"
+    out[is_label(x, FEMALE_LABELS)  | x %in% female ] <- "F"
+    out[is_label(x, MALE_LABELS)    | x %in% male   ] <- "M"
+    out[is_label(x, DIVERSE_LABELS) | x %in% diverse] <- "D"
     factor(out, levels = SEX_LEVELS)
   }
   
@@ -146,8 +149,8 @@ CORE <- quote({
     rownames(out) <- NULL
     age_given <- age_given[keep]
     tri_given <- tri_given[keep]
-    seen <- trimws(sex_raw[!is.na(sex_raw) & nzchar(trimws(sex_raw))])
-    custom <- setdiff(seen, c(FEMALE_LABELS, MALE_LABELS, DIVERSE_LABELS))
+    seen <- unique(trimws(sex_raw[!is.na(sex_raw) & nzchar(trimws(sex_raw))]))
+    custom <- seen[!is_label(seen, c(FEMALE_LABELS, MALE_LABELS, DIVERSE_LABELS))]
     unknown <- setdiff(custom, unlist(sex_labels))
     list(data = out, report = list(
       n_input = n_input, n_usable = sum(!is.na(out$result)),
