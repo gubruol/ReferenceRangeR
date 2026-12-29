@@ -266,6 +266,13 @@ tier("ingest", {
   ok("female labels", all(as.character(E$normalise_sex(E$FEMALE_LABELS)) == "F"))
   ok("male labels", all(as.character(E$normalise_sex(E$MALE_LABELS)) == "M"))
   ok("diverse labels", all(as.character(E$normalise_sex(E$DIVERSE_LABELS)) == "D"))
+  eq("sex labels ignore case",
+     as.character(E$normalise_sex(c("Male", "MALE", "Female", "FEMALE", "MANN", "frau",
+                                    "Weiblich", "M\u00c4NNLICH", "DIVERSE"))),
+     c("M", "M", "F", "F", "M", "F", "F", "M", "D"))
+  eq("no assignment needed for other case",
+     E$prepare_data(data.frame(result = c("1", "2", "3"), sex = c("Male", "FEMALE", "Dame")),
+                    list(result = "result", sex = "sex"))$report$custom_labels, "Dame")
   eq("unknown sex", as.character(E$normalise_sex("Nonsense")), "X")
   ok("blank sex is NA", is.na(E$normalise_sex("")))
   eq("custom female label", as.character(E$normalise_sex("Dame", female = "Dame")), "F")

@@ -99,7 +99,7 @@ When unrecognised labels are present, an assignment panel appears below the colu
 selection. Each unrecognised label can be assigned to the female or the male
 group; **Reset labels** discards all manual assignments and returns every label to
 the unrecognised pool. Reassignment takes effect immediately and is reflected in
-the counters and the preview.
+the counters and the preview. Upper and lower case make no difference.
 
 ### 3.5 Verification of the import
 
