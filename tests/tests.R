@@ -231,8 +231,44 @@ tier("ingest", {
 
   fails("paste needs two lines", E$read_pasted_text("result;age"),
         "header line and at least one data row")
-  fails("paste needs a separator", E$read_pasted_text("resultage\n1.5"),
-        "No column separator found")
+  d <- E$read_pasted_text("Result value\n5,4\n< 5\n6,1")
+  eq("paste single column", d, data.frame("Result value" = c("5,4", "< 5", "6,1"),
+                                          check.names = FALSE))
+  d <- E$read_pasted_text("\"result\",\"age\"\n\"5,4\",\"42\"\n\"6,1\",\"37\"")
+  eq("paste quoted csv", d, data.frame(result = c("5,4", "6,1"), age = c("42", "37")))
+  d <- E$read_pasted_text("\tresult\tage\n1\t5.4\t42\n2\t6.1\t37\n")
+  eq("paste blank first header", d, data.frame(V1 = c("1", "2"), result = c("5.4", "6.1"),
+                                               age = c("42", "37")))
+  eq("paste tab beats spaces in names",
+     names(E$read_pasted_text("Result in mg per dl\tAge\n5.4\t42")), c("Result in mg per dl", "Age"))
+  eq("paste stray quote keeps all rows",
+     nrow(E$read_pasted_text("result;note\n5.4;\"a\n6.1;b\n7.2;c")), 3L)
+  eq("paste trailing separators", ncol(E$read_pasted_text("result;age\n5.4;42;;\n6.1;37")), 2L)
+  fails("paste decimal comma in comma separated rows",
+        E$read_pasted_text("result,age\n6,37\n\n5,4,42"), "Line 4 has more columns.*decimal commas")
+  fails("paste header with too few columns", E$read_pasted_text("result\n5,4;42"),
+        "Line 2 has more columns")
+
+  as_file <- function(...) { p <- tempfile(fileext = ".csv"); writeLines(c(...), p); p }
+  values <- sprintf("%d,%d", rep(50:59, 30), rep(0:9, each = 30))
+  eq("file with one decimal comma column", E$read_table_file(as_file("Wert", values)),
+     data.frame(Wert = values))
+  some <- ifelse(seq_along(values) %% 3 == 0, values, "52")
+  eq("file with few decimal commas", E$read_table_file(as_file("Wert", some))$Wert, some)
+  eq("file with byte order mark",
+     E$read_table_file(as_file(paste0("\ufeff", "Wert"), values))$Wert, values)
+  fails("file with decimal commas in comma separated rows",
+        E$read_table_file(as_file("Wert,Alter", paste0(values, ",42"))), "Line 2 has more columns.*decimal commas")
+  fails("file is not cut off at a longer row",
+        E$read_table_file(as_file("Wert;Alter", rep("5,4;42", 200), "5,4;42;m", rep("5,4;42", 50))),
+        "Line 202 has more columns")
+  eq("file with short rows is padded",
+     dim(E$read_table_file(as_file("Wert;Alter;Text", rep("5,4;42;a", 200), "6,1;37", rep("5,4;42;a", 50)))),
+     c(251L, 3L))
+  eq("file with spaces and decimal commas",
+     E$read_table_file(as_file("Wert Alter", paste(values, "42")))$Wert, values)
+  eq("file with row names is still read",
+     E$read_table_file(as_file("result,age", paste(1:200, "5.4", "42", sep = ",")))$result[1:2], c("5.4", "5.4"))
 
   p <- tempfile(fileext = ".csv")
   writeLines(c("result,age,sex", "1.5,20,F", "2.5,30,M"), p)
