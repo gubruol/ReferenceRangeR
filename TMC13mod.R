@@ -79,7 +79,8 @@ tmc <- local({
   find.ru <- function(v) {
     v <- v[is.finite(v) & v > 0]
     if (!length(v)) return(1)
-    for (k in 6:-6) { r <- v/10^k; if (all(abs(r - round(r)) < 1e-6)) return(10^k) }
+    # r > 0.5: a value far below the unit rounds to 0 and must not pass as a multiple of it
+    for (k in 6:-6) { r <- v/10^k; if (all(r > 0.5 & abs(r - round(r)) < 1e-6)) return(10^k) }
     1e-6
   }
 
@@ -279,7 +280,8 @@ tmc <- local({
       j <- which.max(qq[1, ]); th <- c(LSEQ[j], qq[2, j], qq[3, j])
       y1 <- bc(x[1], th[1]); yn <- bc(x[n], th[1])
       RB <- rbind(c(-EPS, 1 + EPS),
-                  c(if (y1 < 0) 2*y1 else if (y1 == 0) 2*EPS else 0.5*y1, 2*yn),
+                  c(if (y1 < 0) 2*y1 else if (y1 == 0) 2*EPS else 0.5*y1,
+                    if (yn > 0) 2*yn else if (yn == 0) 2*EPS else 0.5*yn),
                   c(0.001, 2)*th[3])
       oc0 <- crit(th)
       if (oc0 > 2) {
