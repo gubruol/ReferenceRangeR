@@ -94,8 +94,10 @@ CORE <- quote({
   
   guess_columns <- function(df) {
     nms <- names(df); low <- tolower(nms)
-    pick <- function(patterns) {
-      for (p in patterns) { hit <- which(grepl(p, low)); if (length(hit)) return(nms[hit[1]]) }
+    # A column that already has a role is not offered for another one
+    pick <- function(patterns, taken = NULL) {
+      free <- !nms %in% taken
+      for (p in patterns) { hit <- which(free & grepl(p, low)); if (length(hit)) return(nms[hit[1]]) }
       NULL
     }
     result <- pick(c("^result$", "^value$", "^wert$", "result", "value", "wert",
@@ -104,10 +106,13 @@ CORE <- quote({
       share <- vapply(df, function(x) mean(!is.na(as_number(x))), numeric(1))
       if (any(share > 0.8)) result <- nms[which.max(share)]
     }
-    list(result = result,
-         age = pick(c("^age$", "^alter$", "age", "alter", "years", "jahre")),
-         sex = pick(c("^sex$", "^gender$", "^geschlecht$", "sex", "gender", "geschlecht")),
-         trimester = pick(c("trimester", "trimenon", "gestation", "ssw")))
+    age <- pick(c("^age$", "^alter$", "age", "alter", "years", "jahre"), result)
+    sex <- pick(c("^sex$", "^gender$", "^geschlecht$", "sex", "gender", "geschlecht"),
+                c(result, age))
+    # "ssw" only as a word of its own, because "Messwert" contains it as well
+    trimester <- pick(c("trimester", "trimenon", "gestation", "(^|[^a-z])ssw([^a-z]|$)"),
+                      c(result, age, sex))
+    list(result = result, age = age, sex = sex, trimester = trimester)
   }
   
   is_label <- function(x, labels) tolower(x) %in% labels

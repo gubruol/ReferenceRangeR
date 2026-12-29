@@ -254,6 +254,13 @@ tier("ingest", {
   eq("guess german", c(g$result, g$age, g$sex), c("Wert", "Alter", "Geschlecht"))
   eq("guess trimester", E$guess_columns(data.frame(Trimenon = "1", Wert = "2"))$trimester,
      "Trimenon")
+  ok("Messwert is not a trimester", is.null(E$guess_columns(
+    data.frame(Messwert = "1", Alter = "2", Geschlecht = "F"))$trimester))
+  for (nm in c("SSW", "ssw_probe", "Probe (SSW)"))
+    eq(paste("trimester guessed from", nm), E$guess_columns(
+      stats::setNames(data.frame("1", "2"), c("Messwert", nm)))$trimester, nm)
+  g <- E$guess_columns(data.frame(average_result = "1", Alter = "2"))
+  eq("one column gets one role", c(g$result, g$age), c("average_result", "Alter"))
   eq("exact header beats substring",
      E$guess_columns(data.frame(result_flag = "x", result = "1"))$result, "result")
   eq("numeric fallback",
