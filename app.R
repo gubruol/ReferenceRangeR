@@ -193,17 +193,107 @@ CORE <- quote({
     factor(out, levels = SEX_LEVELS)
   }
   
-  prepare_data <- function(raw, cols, sex_labels = list()) {
+  # Reads numbers in German (1.234,5) and English (1,234.5) notation. Most values
+  # show by themselves which sign is the decimal one. "1,234" and "1.234" do not,
+  # they can also mean 1234. These open values are read
+  #   - with the decimal sign chosen by the user, if there is one,
+  #   - the way that fits the other results, if the other way is far off,
+  #   - like the rest of the column, if that shows only one decimal sign,
+  #   - as decimals, if the column holds nothing else.
+  # In all other cases they are left out instead of being wrong by a factor of 1000.
+  read_numbers <- function(values, decimal = "auto") {
+    as_plain <- function(txt, sign, text = FALSE) {
+      comma <- sign %in% ","; point <- sign %in% "."
+      txt[comma] <- sub(",", ".", gsub(".", "", txt[comma], fixed = TRUE), fixed = TRUE)
+      txt[point] <- gsub(",", "", txt[point], fixed = TRUE)
+      if (text) txt else suppressWarnings(as.numeric(txt))
+    }
+    x <- trimws(as.character(values)); x[!nzchar(x)] <- NA_character_
+    u <- unique(x); row <- match(x, u)
+    below <- !is.na(u) & startsWith(u, "<")
+    txt <- trimws(sub("^<", "", u))
+    is <- function(pattern) !is.na(txt) & grepl(paste0("^[+-]?(", pattern, ")$"), txt)
+    exponent <- "([eE][+-]?[0-9]+)?"
+    
+    whole <- is(paste0("[0-9]+", exponent))
+    open  <- !is.numeric(values) & is("[1-9][0-9]{0,2}[.,][0-9]{3}")
+    sign  <- rep(NA_character_, length(u))
+    sign[is(paste0("([0-9]+[.][0-9]*|[.][0-9]+)", exponent))] <- "."
+    sign[is(paste0("([0-9]+,[0-9]*|,[0-9]+)", exponent))]     <- ","
+    sign[is("[0-9]{1,3}(,[0-9]{3})+[.][0-9]+|[0-9]{1,3}(,[0-9]{3}){2,}")]     <- "."
+    sign[is("[0-9]{1,3}([.][0-9]{3})+,[0-9]+|[0-9]{1,3}([.][0-9]{3}){2,}")] <- ","
+    sign[open] <- NA
+    
+    shown <- unique(sign[!is.na(sign)])
+    known <- whole | !is.na(sign)
+    mark <- ifelse(open, gsub("[^.,]", "", txt), NA)
+    marks <- unique(mark[open])
+    chosen <- decimal %in% c(".", ",")
+    use <- if (chosen) decimal else if (length(shown) == 1L && length(marks) < 2L) shown else NA_character_
+    sign[open] <- use
+    
+    if (any(open) && !chosen && any(known)) {
+      as_decimal <- ifelse(open, abs(as_plain(txt, mark)), NA)
+      clear <- ifelse(known & !below, as_plain(txt, sign), NA)[row]
+      q <- stats::quantile(clear[clear > 0], c(0.01, 0.99), na.rm = TRUE, names = FALSE)
+      fits <- function(v) (v >= q[1] / 3 & v <= q[2] * 3) %in% TRUE
+      off  <- function(v) (v < q[1] / 30 | v > q[2] * 30) %in% TRUE
+      thousands <- fits(as_decimal * 1000) & off(as_decimal)
+      decimals  <- fits(as_decimal) & off(as_decimal * 1000)
+      for (m in marks) {
+        same <- mark %in% m
+        if (is.na(use)) {     # results that could be both follow a clear majority with the same sign
+          n <- c(sum((thousands & same)[row]), sum((decimals & same)[row]))
+          if (min(n) == 0L && max(n) >= 0.5 * sum(same[row]))
+            sign[same] <- if (n[1] > 0L) setdiff(c(".", ","), m) else m
+        }
+        sign[same & thousands] <- setdiff(c(".", ","), m)
+        sign[same & decimals]  <- m
+      }
+    } else if (any(open) && is.na(use) && length(marks) == 1L) sign[open] <- marks
+    
+    left_out <- open & is.na(sign)
+    assumed  <- open & !left_out & !(sign %in% use)
+    value <- as_plain(txt, sign)
+    value[below | left_out | !(known | open)] <- NA_real_
+    plain <- as_plain(txt, sign, text = TRUE)
+    shows <- which(if (any(assumed)) assumed else open & !left_out)[1]
+    list(value = value[row], text = ifelse(below, paste0("<", plain), plain)[row],
+         left_out = left_out[row],
+         format = list(status = if (chosen) "chosen" else if (any(left_out)) "unclear"
+                       else if (any(assumed)) "assumed" else "clear",
+                       decimal = use, both_signs = length(shown) == 2L, assumed = any(assumed),
+                       n_open = sum(open[row]), n_left_out = sum(left_out[row]),
+                       example = txt[shows], read_as = plain[shows],
+                       left_example = txt[which(left_out)[1]]))
+  }
+  
+  number_format_text <- function(f) c(
+    if (f$n_left_out > 0L) paste(
+      sprintf("%s result%s such as \"%s\" can mean %s or %s and %s left out.",
+              format(f$n_left_out, big.mark = ","), if (f$n_left_out == 1L) "" else "s",
+              f$left_example, sub(",", ".", f$left_example, fixed = TRUE),
+              sub("[.,]", "", f$left_example), if (f$n_left_out == 1L) "is" else "are"),
+      if (f$both_signs) paste("German and English notation both occur in this column,",
+                              "so choose a decimal sign only if it applies to all such results.")
+      else "Please choose the decimal sign."),
+    if (!is.na(f$decimal)) sprintf("Decimal sign: %s.", if (f$decimal == ",") "comma" else "point")
+    else if (f$both_signs && f$n_open == 0L)
+      "Decimal commas and decimal points both occur. Each result was read on its own.",
+    if (f$n_open > f$n_left_out) paste0(
+      sprintf("Results such as \"%s\" were read as %s.", f$example, f$read_as),
+      if (f$assumed) " Please check whether this is correct."))
+  
+  prepare_data <- function(raw, cols, sex_labels = list(), decimal = "auto") {
     if (is.null(cols$result) || !cols$result %in% names(raw))
       stop("Please choose which column holds the measured result.", call. = FALSE)
     n_input <- nrow(raw)
-    res_chr <- trimws(as.character(raw[[cols$result]]))
-    res_chr[!nzchar(res_chr)] <- NA_character_
-    res_chr <- gsub(",", ".", res_chr, fixed = TRUE)
-    censored <- !is.na(res_chr) & grepl("^<", res_chr)
-    res_num <- suppressWarnings(as.numeric(res_chr))
+    numbers <- read_numbers(raw[[cols$result]], decimal)
+    res_chr <- numbers$text; res_num <- numbers$value
+    censored <- !is.na(res_chr) & grepl("^<", res_chr) & !numbers$left_out
     discarded <- c("Empty"                 = sum(is.na(res_chr)),
-                   "Not a number"          = sum(!is.na(res_chr) & is.na(res_num) & !censored),
+                   "Not a number"          = sum(!is.na(res_chr) & is.na(res_num) & !censored & !numbers$left_out),
+                   "Decimal sign unclear"  = sum(numbers$left_out),
                    "Zero or negative"      = sum(!is.na(res_num) & res_num <= 0),
                    "Below limit of quantification" = sum(censored))
     res_num[!is.na(res_num) & res_num <= 0] <- NA_real_
@@ -244,6 +334,7 @@ CORE <- quote({
       n_with_trimester = if (has_tri) sum(!is.na(out$trimester)) else 0L,
       n_bad_trimester = if (has_tri) sum(tri_given & is.na(out$trimester)) else 0L,
       discarded = discarded[discarded > 0], has_trimester = has_tri,
+      number_format = numbers$format,
       custom_labels = sort(unique(custom)),
       unknown_labels = sort(unique(unknown))))
   }
@@ -1190,7 +1281,27 @@ output$column_ui <- renderUI({
                                optional("col_age",div(class = "standard-text-dark", "Age"), g$age), optional("col_sex",div(class = "standard-text-dark", "Sex"), g$sex),
                                conditionalPanel("input.advanced",
                                                 optional("col_trimester", div(class = "standard-text-dark","Trimester"), g$trimester))),
+                uiOutput("number_format_ui"),
                 uiOutput("sex_label_ui")))
+  })
+  
+  # The choice belongs to one result column, so a new file or column resets it.
+  decimal_sign <- reactiveVal("auto")
+  observeEvent(input$decimal_sign, decimal_sign(input$decimal_sign))
+  observeEvent(list(raw(), input$col_result), decimal_sign("auto"))
+  
+  output$number_format_ui <- renderUI({
+    f <- prepared()$report$number_format
+    txt <- if (!is.null(f)) number_format_text(f)
+    if (!length(txt)) return(NULL)
+    left_out <- f$n_left_out > 0L
+    div(class = "mt-2",
+        if (left_out) div(class = "text-danger small", txt[1]),
+        div(class = "standard-text-light", paste(if (left_out) txt[-1] else txt, collapse = " ")),
+        if (f$n_open > 0L)
+          radioButtons("decimal_sign", div(class = "standard-text-dark", "Decimal sign"), inline = TRUE,
+                       choices = c("automatic" = "auto", "comma (1.234,5)" = ",", "point (1,234.5)" = "."),
+                       selected = isolate(decimal_sign())))
   })
 
   
@@ -1220,7 +1331,7 @@ output$column_ui <- renderUI({
   prepared <- reactive({
     df <- raw(); cm <- col_map()
     if (is.null(df) || is.null(cm$result) || !all(unlist(cm) %in% names(df))) return(NULL)
-    tryCatch(prepare_data(df, cm, sex_labels()),
+    tryCatch(prepare_data(df, cm, sex_labels(), decimal_sign()),
              error = function(e) { notify_error(e); NULL })
   })
   
@@ -1286,8 +1397,9 @@ output$column_ui <- renderUI({
       if (length(r$discarded)) card(
         card_header("What happened to the discarded rows"),
         html_dl(Map(function(label, n) c(label, paste0(big(n),
-                                                       if (label == "Below limit of quantification")
-                                                         " <LOQ - only used by TMC")),
+                                                       switch(label,
+                                                              "Below limit of quantification" = " <LOQ - only used by TMC",
+                                                              "Decimal sign unclear" = " - see the note on the decimal sign above"))),
                     names(r$discarded), r$discarded), dt_class = "col-sm-3", dd_class = "col-sm-9")))
   })
   

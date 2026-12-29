@@ -305,6 +305,50 @@ tier("ingest", {
   ok("no guess when nothing numeric",
      is.null(E$guess_columns(data.frame(label = c("a", "b"), note = c("x", "y")))$result))
 
+  reads <- function(label, x, value, status, ...) {
+    r <- E$read_numbers(x, ...)
+    eq(paste("numbers:", label), r$value, value, tol = 1e-12)
+    eq(paste("numbers:", label, "status"), r$format$status, status)
+  }
+  reads("German", c("950,5", "1.234,5", "1.234", "1.234.567"), c(950.5, 1234.5, 1234, 1234567), "clear")
+  reads("English", c("950.5", "1,234.5", "1,234", "1,234,567"), c(950.5, 1234.5, 1234, 1234567), "clear")
+  reads("three decimals, comma", c("0,125", "1,234"), c(0.125, 1.234), "clear")
+  reads("three decimals, point", c("0.125", "1.234"), c(0.125, 1.234), "clear")
+  reads("both signs without open values", c("5,4", "6.1", "7"), c(5.4, 6.1, 7), "clear")
+  reads("open value could be both", c("5,4", "6.1", "1,234", "1.234,5"), c(5.4, 6.1, NA, 1234.5), "unclear")
+  reads("both notations, thousands fit", c("950,5", "1.234,5", "1,100.5", "1,015", "1.020"),
+        c(950.5, 1234.5, 1100.5, 1015, 1020), "assumed")
+  reads("both notations, decimals fit", c("1,5", "2.5", "1,015", "1.020"), c(1.5, 2.5, 1.015, 1.020), "assumed")
+  reads("both signs, comma chosen", c("5,4", "6.1", "1,234", "1.234"), c(5.4, 6.1, 1.234, 1234),
+        "chosen", decimal = ",")
+  reads("both signs, point chosen", c("5,4", "6.1", "1,234", "1.234"), c(5.4, 6.1, 1234, 1.234),
+        "chosen", decimal = ".")
+  reads("thousands next to small whole numbers", c("850", "990", "1,020", "1,105"),
+        c(850, 990, 1020, 1105), "assumed")
+  reads("only three decimals", c("1.015", "1.020"), c(1.015, 1.020), "assumed")
+  reads("thousands next to large whole numbers", c("850", "1500", "1,020"), c(850, 1500, 1020), "assumed")
+  reads("only open values in both notations", c("1,234", "1.234"), c(NA_real_, NA_real_), "unclear")
+  reads("few English values in a German column", c("1,5", "2,52", "1.234"), c(1.5, 2.52, 1.234), "assumed")
+  reads("few German values in an English column", c("950.5", "880.1", "1.020"), c(950.5, 880.1, 1020), "assumed")
+  reads("wide range in one notation", c("0,5", "80,2", "1.234,5", "2.100"), c(0.5, 80.2, 1234.5, 2100), "clear")
+  reads("only zeros besides", c("0", "1,234"), c(0, NA), "unclear")
+  reads("already numeric", c(850, 2, 1.234), c(850, 2, 1.234), "clear")
+  reads("scientific", c("1.234E3", "1,2e-1", "3e2"), c(1234, 0.12, 300), "clear")
+  reads("not a number", c("abc", ">100", "12.34,5", "1 234", "", NA, "5 mg"), rep(NA_real_, 7), "clear")
+  eq("numbers: censored text", E$read_numbers(c("<1.000,5", "< 0,5", "<LOQ", "2,5"))$text,
+     c("<1000.5", "<0.5", "<LOQ", "2.5"))
+
+  mixed <- data.frame(result = c("5,4", "60.1", "1,234", "<1,234", "abc"))
+  p <- E$prepare_data(mixed, list(result = "result"))
+  eq("unclear results are left out", p$data$result, c(5.4, 60.1))
+  eq("unclear results are counted", p$report$discarded,
+     c("Not a number" = 1L, "Decimal sign unclear" = 2L))
+  ok("unclear results are explained",
+     grepl("^2 results such as \"1,234\" can mean 1.234 or 1234 and are left out",
+           E$number_format_text(p$report$number_format)[1]))
+  p <- E$prepare_data(mixed, list(result = "result"), decimal = ".")
+  eq("chosen sign is applied", p$data$result_chr, c("5.4", "60.1", "1234", "<1234"))
+
   eq("sex levels", levels(E$normalise_sex("F")), c("F", "M", "D", "X"))
   ok("female labels", all(as.character(E$normalise_sex(E$FEMALE_LABELS)) == "F"))
   ok("male labels", all(as.character(E$normalise_sex(E$MALE_LABELS)) == "M"))
@@ -588,6 +632,21 @@ tier("app", suppressPackageStartupMessages({
                       col_trimester = "")
     eq("paste values", prepared()$data$result, c(1.5, 2.5, 3.5))
     eq("paste sexes", as.character(prepared()$data$sex), c("F", "M", "F"))
+  })
+
+  testServer(ROOT, {
+    session$setInputs(pasted = "result;other\n5,4;1,5\n60.1;2,5\n1,234;3,5", use_paste = 1)
+    session$setInputs(col_result = "result", col_age = "", col_sex = "", col_trimester = "")
+    eq("unclear result left out", prepared()$report$n_usable, 2L)
+    ok("decimal sign is offered", grepl("decimal_sign", output$number_format_ui$html, fixed = TRUE))
+    session$setInputs(decimal_sign = ",")
+    eq("decimal sign applied", dat()$result, c(5.4, 60.1, 1.234))
+    session$setInputs(col_result = "other")
+    eq("another column resets the decimal sign", decimal_sign(), "auto")
+    ok("no choice without open values", !grepl("decimal_sign", output$number_format_ui$html, fixed = TRUE))
+    session$setInputs(col_result = "result", decimal_sign = ".")
+    session$setInputs(pasted = "result;other\n5,4;1,5\n60.1;2,5\n1,234;3,6", use_paste = 2)
+    eq("new data reset the decimal sign", decimal_sign(), "auto")
   })
 
   testServer(ROOT, {
