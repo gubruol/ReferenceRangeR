@@ -4,10 +4,10 @@ APP <- local({
   a <- commandArgs(trailingOnly = FALSE)
   f <- sub("^--file=", "", a[grepl("^--file=", a)])
   here <- if (length(f)) dirname(normalizePath(f[1], winslash = "/")) else getwd()
-  for (p in c(file.path(here, "app.R"), file.path(getwd(), "app.R"),
+  for (p in c(file.path(here, "..", "app.R"), file.path(getwd(), "app.R"),
               "/srv/shiny-server/referenceranger/app.R"))
     if (file.exists(p)) return(normalizePath(p, winslash = "/"))
-  stop("app.R not found next to this script, in the working directory, or in /srv/shiny-server/referenceranger", call. = FALSE)
+  stop("app.R not found above this script, in the working directory, or in /srv/shiny-server/referenceranger", call. = FALSE)
 })
 APPDIR <- dirname(APP)
 
@@ -100,17 +100,16 @@ cat(sprintf("  BASE_PATH = %s\n", BASE))
 check("BASE_PATH directory exists", !is.na(BASE) && dir.exists(BASE),
       "the tmc and tml methods will try to download their scripts from GitHub")
 
-for (f in c("TMC.settings.R", "TMC.functions.R", "TML.R"))
+for (f in c("TMC13mod.R", "TML.R"))
   check(sprintf("%s present", f), !is.na(BASE) && file.exists(file.path(BASE, f)))
 
-if (!is.na(BASE) && all(file.exists(file.path(BASE, c("TMC.settings.R", "TMC.functions.R"))))) {
+if (!is.na(BASE) && file.exists(file.path(BASE, "TMC13mod.R"))) {
   loaded <- tryCatch({
-    suppressWarnings(suppressMessages(E$load_method_scripts(
-      c("TMC.settings.R", "TMC.functions.R"), BASE, E$TMC_PACKAGES)))
+    suppressWarnings(suppressMessages(E$load_method_scripts("TMC13mod.R", BASE, E$TMC_PACKAGES)))
     TRUE
   }, error = function(e) FALSE)
   check("TMC sources and defines tmc()", loaded && is.function(get0("tmc")))
-} else check("TMC sources and defines tmc()", FALSE, "scripts missing")
+} else check("TMC sources and defines tmc()", FALSE, "TMC13mod.R missing")
 
 if (!is.na(BASE) && file.exists(file.path(BASE, "TML.R"))) {
   loaded <- tryCatch({
@@ -123,7 +122,7 @@ if (!is.na(BASE) && file.exists(file.path(BASE, "TML.R"))) {
 
 section("static assets")
 
-assets <- c("www/rrr.webp", "www/umo.svg")
+assets <- c("www/rrr.svg", "www/umo.svg")
 gone <- assets[!file.exists(file.path(APPDIR, assets))]
 if (length(gone)) {
   remark(sprintf("%s missing -- the app runs, but the navbar logo will not render",

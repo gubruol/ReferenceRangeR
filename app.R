@@ -630,13 +630,14 @@ CORE <- quote({
     formatC(x, format = "f", big.mark = ",",
             digits = if (abs(x) > 100) 0 else if (abs(x) > 10) 1 else 2)
   
-  method_settings_text <- function(method, opts = list()) {
+  method_settings_text <- function(method, opts = list(), decimals = 1L) {
     nb <- opts$nbootstrap %||% 0
     switch(method,
            refineR = sprintf("%s, %s", if (isTRUE(opts$modboxcox)) "modified Box-Cox" else "Box-Cox",
                              if (nb > 0) paste(nb, "bootstrap iterations") else "no bootstrap"),
            tml = if (isTRUE(opts$fast_tml)) "fast mode (3 significant figures)" else "full precision",
-           kosmic = "1 decimal place", "default settings")
+           kosmic = sprintf("%d decimal place%s", decimals, if (decimals == 1L) "" else "s"),
+           "default settings")
   }
   
   wrap_text <- function(txt, width, cex) {
@@ -745,7 +746,8 @@ CORE <- quote({
     y <- y_cols
     section("Method", COL2)
     field("Method", RI_METHODS[[result$method]], COL2, 0.955)
-    field("Settings", method_settings_text(result$method, settings$opts), COL2, 0.955)
+    field("Settings", method_settings_text(result$method, settings$opts, result$decimals %||% 1L),
+          COL2, 0.955)
     put("Reference", x = COL2, cex = .70, col = grey); down(.022)
     put(fit(METHOD_REFERENCES[[result$method]], COL2, .56, 0.955), x = COL2, cex = .56, col = grey)
     down(.026)
