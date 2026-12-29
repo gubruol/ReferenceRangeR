@@ -50,6 +50,9 @@ CORE <- quote({
   age_limits_valid <- function(from, to)
     !any(c(from, to) < 0, na.rm = TRUE) && !(has_limit(from) && has_limit(to) && from > to)
   
+  sex_selection_label <- function(sex) switch(sex %||% "A", A = "no selection", M = "male",
+                                             F = "female", D = "non-binary")
+  
   age_range_label <- function(from, to) {
     if (has_limit(from) && has_limit(to)) sprintf("%s to %s", from, to)
     else if (has_limit(from)) sprintf("%s and older", from)
@@ -626,7 +629,7 @@ CORE <- quote({
          stratification_needed = nrow(groups) >= 2L, plot = drift_plot)
   }
   
-  format_report_limit <- function(x) if (!isTRUE(is.finite(x))) "-" else
+  format_limit <- function(x) if (!isTRUE(is.finite(x))) "-" else
     formatC(x, format = "f", big.mark = ",",
             digits = if (abs(x) > 100) 0 else if (abs(x) > 10) 1 else 2)
   
@@ -711,13 +714,13 @@ CORE <- quote({
     down(.018); rule()
     
     section("Estimated reference interval"); down(.004)
-    put(sprintf("%s  –  %s", format_report_limit(result$limits[1]),
-                format_report_limit(result$limits[2])), cex = 1.7, font = 2, col = navy)
+    put(sprintf("%s  –  %s", format_limit(result$limits[1]),
+                format_limit(result$limits[2])), cex = 1.7, font = 2, col = navy)
     down(.048)
     if (!is.null(result$ci)) {
       put(sprintf("95%% confidence interval:  lower %s – %s,  upper %s – %s",
-                  format_report_limit(result$ci[1]), format_report_limit(result$ci[2]),
-                  format_report_limit(result$ci[3]), format_report_limit(result$ci[4])),
+                  format_limit(result$ci[1]), format_limit(result$ci[2]),
+                  format_limit(result$ci[3]), format_limit(result$ci[4])),
           cex = .72, col = grey)
       down(.028)
     }
@@ -736,8 +739,7 @@ CORE <- quote({
     section("Selection")
     field("Data source", source_label, L, COL2 - 0.02)
     field("Results used", format(result$n, big.mark = ","), L, COL2 - 0.02)
-    field("Sex", switch(settings$sex %||% "A", A = "no selection", M = "male",
-                        F = "female", D = "non-binary"), L, COL2 - 0.02)
+    field("Sex", sex_selection_label(settings$sex), L, COL2 - 0.02)
     field("Age", age_range_label(settings$age_from, settings$age_to), L, COL2 - 0.02)
     if (isTRUE(settings$trimester %in% 1:3))
       field("Trimester", paste0(settings$trimester, "."), L, COL2 - 0.02)
@@ -757,8 +759,8 @@ CORE <- quote({
       verdict <- function(x, lo, hi) if (isTRUE(x > lo && x < hi))
         "within permissible uncertainty" else "outside permissible uncertainty"
       section("Comparison to known limits", COL2)
-      field("Known limits", sprintf("%s – %s", format_report_limit(cmp[1]),
-                                    format_report_limit(cmp[2])), COL2, 0.955)
+      field("Known limits", sprintf("%s – %s", format_limit(cmp[1]),
+                                    format_limit(cmp[2])), COL2, 0.955)
       field("Lower limit", verdict(result$limits[1], pU[1], pU[2]), COL2, 0.955)
       field("Upper limit", verdict(result$limits[2], pU[3], pU[4]), COL2, 0.955)
     }
@@ -819,7 +821,7 @@ UMO_SVG <- local({
   f <- "www/umo.svg"
   if (!file.exists(f)) return(NULL)
   s <- sub("<\\?xml[^>]*\\?>", "", paste(readLines(f, warn = FALSE), collapse = "\n"))
-  HTML(gsub("#ffffff", "#ffffff", s, ignore.case = TRUE))
+  HTML(s)
 })
 
 rrr_head <- tagList(
@@ -841,30 +843,26 @@ rrr_head <- tagList(
             box-shadow: var(--rrr-shadow); }
     .card-header { background: transparent; border-bottom-color: var(--rrr-line);
                    font-weight: 600; letter-spacing: -0.005em; }
-    .navbar { background: var(--rrr-header) !important;
-              border-bottom: 1px solid var(--rrr-line) !important; }
-    .navbar-brand { color: var(--rrr-brand) !important; font-weight: 660;
+    .navbar-brand { color: var(--rrr-brand) !important; font-weight: 660; flex: 0 0 auto;
                     letter-spacing: -0.02em; display: inline-flex; align-items: center; }
     .navbar-brand img { width: 50px; height: 50px;
                         object-fit: cover; margin-right: .55rem;
                         padding: 3px; background: var(--rrr-nav-row1-bg); box-sizing: border-box; }
     .selectize-dropdown { z-index: 2000 !important; }
-    .standard-text-light { color: var(--rrr-text-light) !important; font-weight: 375; font-size: .9rem;
-                            letter-spacing: -0.02em; display: inline-flex; align-items: center; }
-    .standard-text-green-bold { color: var(--rrr-green-text) !important; font-weight: 500; font-size: .9rem;
-                            letter-spacing: -0.02em; display: inline-flex; align-items: center; }
-    .standard-text-dark-bold { color: var(--rrr-text-dark) !important; font-weight: 500; font-size: .9rem;
-                            letter-spacing: -0.02em; display: inline-flex; align-items: center; }
-    .standard-text-dark { color: var(--rrr-text-dark) !important; font-weight: 400; font-size: .9rem;
-                            letter-spacing: -0.02em; display: inline-flex; align-items: center; }
-    .standard-text-white-bold { color: var(--rrr-brand) !important; font-weight: 550; font-size: .8rem;
-                            letter-spacing: -0.02em; display: inline-flex; align-items: center; }
+    .standard-text-light, .standard-text-dark, .standard-text-dark-bold,
+    .standard-text-green-bold, .standard-text-white-bold {
+      font-size: .9rem; letter-spacing: -0.02em; display: inline-flex; align-items: center; }
+    .standard-text-light { color: var(--rrr-text-light) !important; font-weight: 375; }
+    .standard-text-dark { color: var(--rrr-text-dark) !important; font-weight: 400; }
+    .standard-text-dark-bold { color: var(--rrr-text-dark) !important; font-weight: 500; }
+    .standard-text-green-bold { color: var(--rrr-green-text) !important; font-weight: 500; }
+    .standard-text-white-bold { color: var(--rrr-brand) !important; font-weight: 550; font-size: .8rem; }
 
     
     .navbar { background: transparent !important; padding: 0 !important;
               border-bottom: 1px solid var(--rrr-line) !important; }
     .navbar > .container-fluid, .navbar > .container {
-      flex-wrap: wrap !important; padding: 0; row-gap: 0; }
+      flex-wrap: wrap !important; align-items: center; padding: 0; row-gap: 0; }
     
     /* Row 1: brand + UMO */
     .rrr-nav-row1 {
@@ -884,14 +882,6 @@ rrr_head <- tagList(
     .rrr-nav-row2 > .nav-item.dropdown { color: var(--rrr-details-light); flex: 0 0 auto; list-style: none; position: relative; }
     .rrr-nav-row2 > .nav-item.dropdown .dropdown-menu { right: 0; left: auto; }
 
-    .navbar > .container-fluid,
-    .navbar > .container {
-      flex-wrap: wrap !important; align-items: center; row-gap: .0rem; }
-      
-    /* brand: row 1, left (flex:0 prevents stretching) */
-    
-    .navbar-brand { flex: 0 0 auto; }
-    
     /* UMO + gear: after JS move they are direct children of .container-fluid */
     
     .navbar > .container-fluid > .bslib-nav-spacer,
@@ -919,7 +909,9 @@ rrr_head <- tagList(
     .nav-underline .nav-link:hover, .nav-underline .nav-link:focus {
       color: var(--rrr-brand); border-bottom-color: var(--rrr-brand); }
       
-    .card-header .nav-underline .nav-link { padding-bottom: .25rem; }
+    .card-header .nav-underline .nav-link { padding-bottom: .25rem; color: var(--rrr-text-light); }
+    .card-header .nav-underline .nav-link:is(.active, :hover, :focus) {
+      color: var(--rrr-header); border-bottom-color: var(--rrr-header); }
     
     .navbar .nav-item.dropdown > .nav-link { display: flex; align-items: center;
                                              padding-top: .25rem; padding-bottom: .25rem;
@@ -934,7 +926,6 @@ rrr_head <- tagList(
     .navbar .bslib-input-switch { margin-bottom: 0; }
     
     .rrr-umo { display: flex; align-items: center; padding: 0 .6rem 0 .2rem; }
-    .navbar { padding-top: 7px; padding-bottom: 7px; }
     .rrr-umo svg { height: 50px; width: auto; display: block; }
     
     .navbar .dropdown-menu { padding-top: .35rem; }
@@ -943,9 +934,6 @@ rrr_head <- tagList(
                                           align-items: center; gap: .6rem; }
     .navbar .dropdown-menu .form-switch .form-check-input { float: none; margin: 0; order: 2; }
     .navbar .dropdown-menu .form-switch .form-check-label { order: 1; }
-    .rrr-canvas { background: #FFFFFF; border: 1px solid var(--rrr-line);
-                  border-radius: .5rem; padding: .25rem; }
-                  
     .rrr-tile { background: var(--rrr-tile) !important; color: var(--bs-body-color) !important;
             border: 1px solid var(--rrr-line) !important;
             height: 100px !important;          /* adjust here */
@@ -1003,24 +991,11 @@ rrr_head <- tagList(
        the card, bslib would centre the canvas with auto margins and leave a gap
        above and below its border. Grow into the card instead, so the canvas
        border sits as close to the card as it does at the sides. */
-    .rrr-canvas { height: 420px !important; flex: 1 0 auto !important;
+    .rrr-canvas { background: #FFFFFF; border: 1px solid var(--rrr-line);
+                  border-radius: .5rem; padding: .25rem;
+                  height: 420px !important; flex: 1 0 auto !important;
                   margin-top: 0 !important; margin-bottom: 0 !important; }
     .bslib-card[data-full-screen=\"true\"] .rrr-canvas { height: 100% !important; }
-    
-    .card-header .nav-underline .nav-link[data-value=Upload].active { color: var(--rrr-header); border-bottom-color: var(--rrr-header);}
-    .card-header .nav-underline .nav-link[data-value=Upload]:hover { color: var(--rrr-header); border-bottom-color: var(--rrr-header);}
-    .card-header .nav-underline .nav-link[data-value=Upload]:focus { color: var(--rrr-header); border-bottom-color: var(--rrr-header);}
-    .card-header .nav-underline .nav-link[data-value=Paste].active { color: var(--rrr-header); border-bottom-color: var(--rrr-header);}
-    .card-header .nav-underline .nav-link[data-value=Paste]:hover { color: var(--rrr-header); border-bottom-color: var(--rrr-header);}
-    .card-header .nav-underline .nav-link[data-value=Paste]:focus { color: var(--rrr-header); border-bottom-color: var(--rrr-header);}
-    .card-header .nav-underline .nav-link[data-value=Demo].active { color: var(--rrr-header); border-bottom-color: var(--rrr-header);}
-    .card-header .nav-underline .nav-link[data-value=Demo]:hover { color: var(--rrr-header); border-bottom-color: var(--rrr-header);}
-    .card-header .nav-underline .nav-link[data-value=Demo]:focus { color: var(--rrr-header); border-bottom-color: var(--rrr-header);}
-    
-    #focus
-    .card-header .nav-underline .nav-link[data-value=Upload] { color: var(--rrr-text-light); }
-    .card-header .nav-underline .nav-link[data-value=Paste] { color: var(--rrr-text-light)}
-    .card-header .nav-underline .nav-link[data-value=Demo] { color: var(--rrr-text-light); }
     
   ")),
   tags$script(HTML("
@@ -1123,10 +1098,6 @@ html_dl <- function(rows, dt_class = "col-5", dd_class = "col-7")
                                            tags$dd(class = dd_class, r[2]))))
 
 hint <- function(...) div(class = "text-secondary", ...)
-
-format_limit <- function(x) if (!isTRUE(is.finite(x))) "-" else
-  formatC(x, format = "f", big.mark = ",",
-          digits = if (abs(x) > 100) 0 else if (abs(x) > 10) 1 else 2)
 
 format_p <- function(p) if (!isTRUE(is.finite(p))) "n/a" else
   if (p < 0.001) "p < 0.001" else sprintf("p = %.3f", p)
@@ -1684,7 +1655,7 @@ output$column_ui <- renderUI({
     if (!is.null(early) || is.null(r)) return(early)
     v <- r$value; s <- r$settings
     rows <- list(c("n", big(v$n)),
-                 c("Sex", switch(s$sex, A = "no selection", M = "male", F = "female", D = "non-binary")),
+                 c("Sex", sex_selection_label(s$sex)),
                  c("Age", age_range_label(s$age_from, s$age_to)))
     if (isTRUE(s$trimester %in% 1:3))
       rows <- c(rows, list(c("Trimester", paste0(s$trimester, "."))))
