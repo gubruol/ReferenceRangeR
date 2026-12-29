@@ -93,8 +93,7 @@ unrecognised and are otherwise ignored.
 
 The labels `m`, `male`, `M`, `männlich` and `Mann` are mapped to male; `f`, `w`,
 `female`, `F`, `W`, `weiblich` and `Frau` to female; `d`, `D`, `diverse` to
-diverse. Any other non-empty label is unrecognised, and the corresponding results
-are excluded from all sex-stratified analyses.
+diverse.
 
 When unrecognised labels are present, an assignment panel appears below the column
 selection. Each unrecognised label can be assigned to the female or the male
