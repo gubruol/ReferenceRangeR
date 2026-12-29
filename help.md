@@ -188,7 +188,7 @@ refused rather than reported with a caveat.
 | refineR | Box-Cox transformed model of the non-pathological fraction | —                                    |
 | TMC     | Chi-square minimization, left-censored values modelled explicitly | uses `<` values        |
 | TML     | Truncated maximum likelihood         | —                                         |
-| kosmic  | estimation from the central, non-pathological part of the distribution | requires non-integer results |
+| kosmic  | estimation from the central, non-pathological part of the distribution | uses at most one decimal place |
 | reflimR | quantile-based estimation with detection of lognormality | —                                        |
 
 Guidance for method selection, in the absence of a general recommendation:
@@ -197,8 +197,9 @@ Guidance for method selection, in the absence of a general recommendation:
 - high proportion of values below the limit of quantification: TMC;
 - strongly skewed distributions: TMC.
 
-kosmic requires that at least one selected result carries a decimal place. Where
-the selection consists exclusively of whole numbers the method declines to run and
+kosmic works with one decimal place, or with whole numbers if no selected result
+carries a decimal place. If there are too few distinct values, or if the most
+frequent result is at or next to the lower end, the method declines to run and
 reports the reason. TMC operates on the character representation of the results
 and therefore counts left-censored values in its sample size; the other methods
 count only results that could be converted to a number.

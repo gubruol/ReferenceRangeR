@@ -520,10 +520,13 @@ tier("guards", {
   })
 
   if (have("tidykosmic")) {
-    r <- E$compute_reference_interval(rep(seq(80L, 120L), length.out = 600), method = "kosmic",
-                                      base_path = SCRIPTS)
-    ok("kosmic refuses whole numbers", !isTRUE(r$ok) &&
-         grepl("at least one decimal place", r$message))
+    set.seed(1)
+    r <- E$compute_reference_interval(round(rnorm(2000, 100, 10)), method = "kosmic")
+    ok("kosmic accepts whole numbers", isTRUE(r$ok) && r$limits[1] < r$limits[2])
+    eq("kosmic resolution for whole numbers", r$decimals, 0L)
+    r <- E$compute_reference_interval(rep(seq(80L, 120L), length.out = 600), method = "kosmic")
+    ok("kosmic refuses data without a peak", !isTRUE(r$ok) &&
+         grepl("kosmic cannot be used", r$message, fixed = TRUE))
   } else skip("tidykosmic")
 
   df <- data.frame(result = c(rnorm(600, 100, 10), rnorm(50, 130, 10)),
@@ -585,6 +588,8 @@ tier("guards", {
   eq("p missing", E$format_p(NA), "n/a")
   for (m in names(E$RI_METHODS))
     ok(paste("settings text for", m), is.character(E$method_settings_text(m, list())))
+  eq("settings text shows the kosmic resolution",
+     E$method_settings_text("kosmic", list(), 0L), "0 decimal places")
 
   result <- list(ok = TRUE, method = "reflimr", n = 600L, limits = c(80.2, 119.8),
                  ci = NULL, lambda = NA_real_, note = "test", plot = NULL)
@@ -879,7 +884,7 @@ tier("methods", {
     method <- case$method
 
     if (method == "kosmic" && !have("tidykosmic")) { skip(id); next }
-    files <- switch(method, tmc = c("TMC.settings.R", "TMC.functions.R"), tml = "TML.R", NULL)
+    files <- switch(method, tmc = "TMC13mod.R", tml = "TML.R", NULL)
     if (!is.null(files) && !all(file.exists(file.path(SCRIPTS, files)))) {
       remark("skipped ", id, ": ", paste(files, collapse = " + "), " not in ", SCRIPTS)
       skip(id)
