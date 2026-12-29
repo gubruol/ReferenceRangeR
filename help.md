@@ -52,11 +52,13 @@ the Input Data tab advance the workflow without using the navigation bar.
 Three input paths are available on the Input Data tab.
 
 - **Upload** — files in CSV, TSV, TXT, XLSX or XLS format. The field separator
-  and the decimal sign are detected automatically. The upload limit is 200 MB.
+  and the decimal sign are detected automatically. A row with more columns than
+  the header line is reported instead of being read incorrectly; a frequent cause
+  is a decimal comma in a comma-separated file. The upload limit is 200 MB.
 - **Paste Data from Clipboard** — a header line followed by at least one data row,
-  as copied from a spreadsheet or a query result. Tab, semicolon, comma and
-  whitespace are recognised as separators; the separator occurring most often in
-  the header line is used.
+  as copied from a spreadsheet or a query result. Tab, semicolon and comma are
+  recognised as separators; the one occurring most often in the header line is
+  used, or whitespace if there is none. A single column needs no separator.
 - **Demo** — 50,000 simulated results with an age-dependent median and a
   pathological fraction of approximately 10 %, provided so that the application
   can be evaluated without transferring real data.

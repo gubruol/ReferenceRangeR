@@ -49,32 +49,99 @@ CORE <- quote({
     "The selection contains %s %s. At least %s are needed.",
     format(n, big.mark = ","), what, format(MIN_N, big.mark = ",")))
   
+  count_fields <- function(lines, sep) {
+    count <- function(quote) {
+      con <- textConnection(lines); on.exit(close(con))
+      utils::count.fields(con, sep = sep, quote = quote, comment.char = "", blank.lines.skip = FALSE)
+    }
+    n <- count("\"")
+    if (anyNA(n)) structure(count(""), quote = "") else structure(n, quote = "\"")   # unclosed quote
+  }
+  
+  # White space may also be part of a name such as "Result value", so it only
+  # separates columns if most of the rows are divided in the same way.
+  space_separated <- function(lines) {
+    n <- count_fields(lines, "")
+    n[1] > 1L && mean(n[-1] == n[1]) >= 0.5
+  }
+  
+  too_many_columns <- function(line = NULL, sep = "") stop(sprintf(
+    "%s has more columns than the header line.%s",
+    if (is.null(line)) "At least one line" else paste("Line", line), if (sep == ",")
+      " If the numbers have decimal commas, the columns must be separated by semicolons or tabs."
+    else ""), call. = FALSE)
+  
+  # fread() only warns when it had to guess or stopped before the end, for example
+  # when it takes decimal commas for column separators. The results would be wrong
+  # or incomplete, so these cases are read again or rejected.
+  read_text_file <- function(path) {
+    problems <- character()
+    read <- function(...) {
+      problems <<- character()
+      withCallingHandlers(
+        data.table::fread(path, data.table = FALSE, showProgress = FALSE,
+                          colClasses = "character", na.strings = c("", "NA"), ...),
+        warning = function(w) {
+          problems <<- c(problems, conditionMessage(w)); invokeRestart("muffleWarning") })
+    }
+    stopped <- function() regmatches(problems, regexec(
+      "Stopped early on line ([0-9]+)\\. Expected ([0-9]+) fields but found ([0-9]+)", problems))
+    early <- function() { s <- Filter(length, stopped()); if (length(s)) as.integer(s[[1]][-1]) }
+    
+    out <- read()
+    at <- early()
+    misnamed <- any(grepl("column names but the data has", problems))
+    if (is.null(at) && !misnamed) return(out)
+    
+    top <- sub("^\xef\xbb\xbf", "", readLines(path, n = 100L, warn = FALSE), useBytes = TRUE)
+    if (!grepl("[\t;,|]", top[1], useBytes = TRUE) && gsub("\"", "", top[1]) %in% names(out))
+      return(read(sep = if (space_separated(top)) " " else "\n"))
+    if (!is.null(at)) {
+      if (at[3] > at[2]) too_many_columns(at[1])
+      out <- read(fill = TRUE)                      # short rows are padded
+      if (!is.null(early()) || ncol(out) > at[2]) too_many_columns()
+    } else {
+      row_names <- names(out)[1] == "V1" && !anyDuplicated(out[[1]])
+      if (!row_names && count_fields(top[2], ",") == ncol(out)) too_many_columns(2L, ",")
+    }
+    out
+  }
+  
   read_table_file <- function(path, filename = path) {
     out <- if (tolower(tools::file_ext(filename)) %in% c("xlsx", "xls")) {
       need_package("readxl", "read Excel files")
       as.data.frame(readxl::read_excel(path, col_types = "text", guess_max = 100000))
     } else {
       need_package("data.table", "read text files")
-      data.table::fread(path, data.table = FALSE, showProgress = FALSE,
-                        colClasses = "character", na.strings = c("", "NA"))
+      read_text_file(path)
     }
     if (nrow(out) == 0L) stop("The file contains no data rows.", call. = FALSE)
     out
   }
   
   read_pasted_text <- function(txt) {
-    lines <- strsplit(trimws(txt %||% ""), "\r?\n")[[1]]
-    lines <- lines[nzchar(trimws(lines))]
+    lines <- strsplit(txt %||% "", "\r?\n")[[1]]
+    line_no <- which(nzchar(trimws(lines))); lines <- lines[line_no]
     if (length(lines) < 2L) stop("Please paste a header line and at least one data row.", call. = FALSE)
-    seps <- c("\t", ";", ",", " +")
-    n <- vapply(seps, function(s) { m <- gregexpr(s, lines[1])[[1]]
-    if (m[1] == -1L) 0L else length(m) }, integer(1))
-    if (max(n) == 0L) stop("No column separator found in the header line.", call. = FALSE)
-    parts <- strsplit(lines, seps[which.max(n)])
-    width <- max(lengths(parts))
-    m <- do.call(rbind, lapply(parts, function(p) c(p, rep(NA_character_, width - length(p)))))
-    out <- as.data.frame(m[-1, , drop = FALSE], stringsAsFactors = FALSE)
-    nms <- trimws(m[1, ]); bad <- is.na(nms) | !nzchar(nms)
+    
+    seps <- c("\t", ";", ",")
+    in_header <- vapply(seps, function(s) count_fields(lines[1], s)[1], integer(1))
+    sep <- if (max(in_header) > 1L) seps[which.max(in_header)]
+    else if (space_separated(lines)) "" else "\t"
+    
+    n <- count_fields(lines, sep)
+    m <- utils::read.table(text = lines, sep = sep, quote = attr(n, "quote"), header = FALSE,
+                           fill = TRUE, col.names = paste0("V", seq_len(max(n))),
+                           colClasses = "character", na.strings = c("", "NA"),
+                           strip.white = TRUE, comment.char = "", blank.lines.skip = FALSE)
+    extra <- rowSums(!is.na(m[, -seq_len(n[1]), drop = FALSE])) > 0
+    if (any(extra)) too_many_columns(line_no[which(extra)[1]], sep)
+    m <- m[, seq_len(n[1]), drop = FALSE]
+    if (n[1] == 1L && any(grepl(";", m[-1, 1], fixed = TRUE)))
+      too_many_columns(line_no[1L + grep(";", m[-1, 1], fixed = TRUE)[1]])
+    
+    out <- m[-1, , drop = FALSE]; rownames(out) <- NULL
+    nms <- trimws(unlist(m[1, ])); bad <- is.na(nms) | !nzchar(nms)
     nms[bad] <- paste0("V", seq_along(nms))[bad]
     names(out) <- nms
     out
