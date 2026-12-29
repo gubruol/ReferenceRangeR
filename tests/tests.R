@@ -401,6 +401,21 @@ tier("guards", {
         E$compute_reference_interval(rnorm(600, 100, 10), method = "nonsense"),
         "Unknown method")
 
+  local({
+    source(file.path(ROOT, "TMC13mod.R"), local = TRUE)
+    set.seed(3)
+    v <- round(rnorm(1000, 40, 5), 1)
+    big <- quiet(tmc(as.character(v)))
+    small <- quiet(tmc(as.character(round(v / 100, 3))))
+    eq("tmc handles values below 1", c(small$RL1, small$RL2) * 100,
+       c(big$RL1, big$RL2), tol = 0.02)
+    eq("tmc rounding unit below 1", small$round.unit, 0.001, tol = 1e-9)
+    chr <- ifelse(v < 32, "<0.32", as.character(round(v / 100, 3)))
+    cens <- quiet(tmc(chr))
+    ok("tmc handles censored values below 1",
+       all(is.finite(c(cens$RL1, cens$RL2))) && cens$RL1 < cens$RL2 && cens$RL2 < 1)
+  })
+
   if (have("tidykosmic")) {
     r <- E$compute_reference_interval(rep(seq(80L, 120L), length.out = 600), method = "kosmic",
                                       base_path = SCRIPTS)
