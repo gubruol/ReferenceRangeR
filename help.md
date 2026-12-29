@@ -78,7 +78,12 @@ an assignment based on the column names, including the German equivalents
 
 Result values are interpreted as follows.
 
-- A comma is accepted as the decimal separator.
+- German (`1.234,5`) and English (`1,234.5`) notation are both accepted, also
+  within one column. A value such as `1,234` can mean 1.234 or 1234. It is read
+  with the decimal sign shown by the other values, or in the way that fits their
+  size. The latter is stated below the column selection and should be checked. If
+  both readings remain possible, the value is left out until a decimal sign is
+  chosen there.
 - A value prefixed with `<` is treated as being below the limit of quantification.
   Such values are retained as text and are used only by the TMC method, which
   models left-censored data explicitly. They do not enter the other procedures.
