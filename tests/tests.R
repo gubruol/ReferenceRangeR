@@ -205,9 +205,15 @@ tier("ingest", {
 
   ok("age window valid", E$age_limits_valid(18, 45))
   ok("age window inverted", !E$age_limits_valid(45, 18))
-  ok("age window empty", !E$age_limits_valid(18, 18))
-  ok("age window NA", !E$age_limits_valid(NA, 45))
+  ok("age window single age", E$age_limits_valid(18, 18))
+  ok("age window open below", E$age_limits_valid(NA, 45))
+  ok("age window open above", E$age_limits_valid(18, NA))
+  ok("age window empty", E$age_limits_valid(NA, NA) && E$age_limits_valid(NULL, NULL))
   ok("age window negative", !E$age_limits_valid(-5, -1))
+  eq("age window labels",
+     c(E$age_range_label(18, 45), E$age_range_label(18, NA), E$age_range_label(NA, 45),
+       E$age_range_label(NA, NA)),
+     c("18 to 45", "18 and older", "up to 45", "no selection"))
 
   for (sep in c("\t", ";", ",")) {
     d <- E$read_pasted_text(paste0("result", sep, "age\n1.5", sep, "20\n2.5", sep, "30"))
@@ -327,8 +333,11 @@ tier("ingest", {
   eq("subset absent group", nrow(E$subset_data(df, sex = "D")), 0L)
   eq("subset age window", nrow(E$subset_data(df, age_from = 20, age_to = 40)), 3L)
   eq("subset trimester", nrow(E$subset_data(df, trimester = 2)), 2L)
-  eq("subset unusable window ignored",
-     nrow(E$subset_data(df, age_from = 40, age_to = 20)), 6L)
+  eq("subset open above", E$subset_data(df, age_from = 40)$age, c(40, 50, 60))
+  eq("subset open below", E$subset_data(df, age_to = 20)$age, c(10, 20))
+  eq("subset single age", E$subset_data(df, age_from = 20, age_to = 20)$age, 20)
+  eq("subset inverted window selects nothing",
+     nrow(E$subset_data(df, age_from = 40, age_to = 20)), 0L)
 })
 
 
@@ -637,6 +646,14 @@ abc;37;M
     ok("subset is smaller", nrow(s) > 0L && nrow(s) < 3000L)
     session$setInputs(ex_sex = "A", ex_age_from = NA, ex_age_to = NA)
     eq("no filter selects everything", nrow(explore_subset()), 3000L)
+    session$setInputs(ex_age_from = 60)
+    ok("lower age limit works alone", nrow(explore_subset()) < 3000L &&
+         all(explore_subset()$age >= 60))
+    session$setInputs(ex_age_from = 45, ex_age_to = 18, ri_sex = "A", ri_age_from = 45,
+                      ri_age_to = 18, method = "reflimr", compare = FALSE)
+    session$setInputs(run_sex = 1, run_drift = 1, run_ri = 1)
+    eq("inverted age range starts nothing",
+       c(sex_task$status(), drift_task$status(), ri_task$status()), rep("initial", 3))
   })
 
   testServer(ROOT, {

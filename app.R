@@ -43,7 +43,18 @@ CORE <- quote({
   
   as_number <- function(x) suppressWarnings(as.numeric(gsub(",", ".", as.character(x), fixed = TRUE)))
   
-  age_limits_valid <- function(from, to) isTRUE(!is.na(from) && !is.na(to) && to > 0 && to > from)
+  # Either age limit may be empty, which leaves the range open on that side.
+  has_limit <- function(x) isTRUE(is.finite(x))
+  
+  age_limits_valid <- function(from, to)
+    !any(c(from, to) < 0, na.rm = TRUE) && !(has_limit(from) && has_limit(to) && from > to)
+  
+  age_range_label <- function(from, to) {
+    if (has_limit(from) && has_limit(to)) sprintf("%s to %s", from, to)
+    else if (has_limit(from)) sprintf("%s and older", from)
+    else if (has_limit(to)) sprintf("up to %s", to)
+    else "no selection"
+  }
   
   too_few <- function(n, what) list(ok = FALSE, n = n, message = sprintf(
     "The selection contains %s %s. At least %s are needed.",
@@ -166,8 +177,8 @@ CORE <- quote({
     if (sex %in% c("M", "F", "D")) df <- df[!is.na(df$sex) & df$sex == sex, , drop = FALSE]
     if (!is.null(trimester) && "trimester" %in% names(df) && isTRUE(trimester %in% 1:3))
       df <- df[!is.na(df$trimester) & df$trimester == trimester, , drop = FALSE]
-    if (age_limits_valid(age_from, age_to))
-      df <- df[!is.na(df$age) & df$age >= age_from & df$age <= age_to, , drop = FALSE]
+    if (has_limit(age_from)) df <- df[!is.na(df$age) & df$age >= age_from, , drop = FALSE]
+    if (has_limit(age_to))   df <- df[!is.na(df$age) & df$age <= age_to, , drop = FALSE]
     df
   }
   
@@ -553,9 +564,7 @@ CORE <- quote({
     field("Results used", format(result$n, big.mark = ","), L, COL2 - 0.02)
     field("Sex", switch(settings$sex %||% "A", A = "no selection", M = "male",
                         F = "female", D = "non-binary"), L, COL2 - 0.02)
-    field("Age", if (age_limits_valid(settings$age_from, settings$age_to))
-      sprintf("%s to %s", settings$age_from, settings$age_to) else "no selection",
-      L, COL2 - 0.02)
+    field("Age", age_range_label(settings$age_from, settings$age_to), L, COL2 - 0.02)
     if (isTRUE(settings$trimester %in% 1:3))
       field("Trimester", paste0(settings$trimester, "."), L, COL2 - 0.02)
     y_left_end <- y
@@ -889,7 +898,7 @@ age_range_input <- function(id_from, id_to, label = "Age range") div(
       layout_columns(col_widths = c(6, 6), gap = "0.4rem", fill = FALSE,
                      numericInput(id_from, NULL, value = NA, min = 0),
                      numericInput(id_to, NULL, value = NA, min = 0))),
-  div(class = "form-text mt-0", "from / to (leave empty for all ages)"))
+  div(class = "form-text mt-0", "from / to (empty = no limit)"))
 
 task_button <- function(id, label, ...) input_task_button(
   id, label, ...,
@@ -1327,12 +1336,22 @@ output$column_ui <- renderUI({
     updateNumericInput(session, "ri_age_to", value = input$ex_age_to)
   }
   
+  age_range_ok <- function(from, to) {
+    if (age_limits_valid(from, to)) return(TRUE)
+    showNotification(paste("Please check the age range: \"from\" must not be greater than",
+                           "\"to\", and ages cannot be negative."),
+                     type = "error", duration = 10)
+    FALSE
+  }
+  
   observeEvent(input$run_sex, {
+    req(age_range_ok(input$ex_age_from, input$ex_age_to))
     d <- explore_subset(); sync_to_ri()
     sex_task$invoke(list(df = d[, c("result", "sex")]))
   })
   
   observeEvent(input$run_drift, {
+    req(age_range_ok(input$ex_age_from, input$ex_age_to))
     d <- explore_subset(); sync_to_ri()
     drift_task$invoke(list(df = d[, c("result", "age")], max_groups = input$max_groups %||% 3))
   })
@@ -1402,6 +1421,7 @@ output$column_ui <- renderUI({
   })
   
   observeEvent(input$run_ri, {
+    req(age_range_ok(input$ri_age_from, input$ri_age_to))
     d <- req(dat())
     tri <- if (isTRUE(prepared()$report$has_trimester)) as.integer(input$ri_trimester)
     d <- subset_data(d, sex = input$ri_sex, age_from = input$ri_age_from,
@@ -1469,8 +1489,7 @@ output$column_ui <- renderUI({
     v <- r$value; s <- r$settings
     rows <- list(c("n", big(v$n)),
                  c("Sex", switch(s$sex, A = "no selection", M = "male", F = "female", D = "non-binary")),
-                 c("Age", if (age_limits_valid(s$age_from, s$age_to))
-                   sprintf("%s to %s", s$age_from, s$age_to) else "no selection"))
+                 c("Age", age_range_label(s$age_from, s$age_to)))
     if (isTRUE(s$trimester %in% 1:3))
       rows <- c(rows, list(c("Trimester", paste0(s$trimester, "."))))
     rows <- c(rows, list(c("Method", RI_METHODS[[v$method]])))
@@ -1494,7 +1513,7 @@ output$column_ui <- renderUI({
   for (ids in list(c("ex_age_from", "ex_age_to"), c("ri_age_from", "ri_age_to"))) local({
     id <- ids
     observe(session$sendCustomMessage("rrr-mark-range",
-                                      list(id = paste0(id[1], "_wrap"), invalid = isTRUE(input[[id[1]]] > input[[id[2]]]))))
+                                      list(id = paste0(id[1], "_wrap"), invalid = !age_limits_valid(input[[id[1]]], input[[id[2]]]))))
   })
 }
 
